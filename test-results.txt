@@ -1,0 +1,82 @@
+=== Python unit tests (Studio Python 3.12)
+test_budget_cap (test_bridge.ContractTests.test_budget_cap) ... ok
+test_cancel_before_submission (test_bridge.ContractTests.test_cancel_before_submission) ... ok
+test_cancel_queued (test_bridge.ContractTests.test_cancel_queued) ... ok
+test_check (test_bridge.ContractTests.test_check) ... ok
+test_generate_poll_download (test_bridge.ContractTests.test_generate_poll_download) ... ok
+test_language_switch_while_job_active (test_bridge.ContractTests.test_language_switch_while_job_active) ... ok
+test_low_memory_confirmation (test_bridge.ContractTests.test_low_memory_confirmation) ... ok
+test_recover (test_bridge.ContractTests.test_recover) ... ok
+test_russian_check_message (test_bridge.ContractTests.test_russian_check_message) ... ok
+test_russian_error_from_request_language (test_bridge.ContractTests.test_russian_error_from_request_language) ... ok
+test_early_midi_saves_before_cancel (test_midi.MidiTests.test_early_midi_saves_before_cancel) ... ok
+test_final_event_only (test_midi.MidiTests.test_final_event_only) ... ok
+test_midi_final_fallback (test_midi.MidiTests.test_midi_final_fallback) ... ok
+test_no_notes_rejected (test_midi.MidiTests.test_no_notes_rejected) ... ok
+test_smf_note_timing (test_midi.MidiTests.test_smf_note_timing) ... ok
+test_build_cli_uses_relaxed_runner (test_transcription.TranscriptionTests.test_build_cli_uses_relaxed_runner) ... ok
+test_cancel_before_child (test_transcription.TranscriptionTests.test_cancel_before_child) ... ok
+test_child_error_includes_last_log_line (test_transcription.TranscriptionTests.test_child_error_includes_last_log_line) ... ok
+test_cli_args (test_transcription.TranscriptionTests.test_cli_args) ... ok
+test_gpu_lock_detection (test_transcription.TranscriptionTests.test_gpu_lock_detection) ... ok
+test_sources_reject_negative_crop (test_transcription.TranscriptionTests.test_sources_reject_negative_crop) ... ok
+test_stopped_server_waits_for_gpu_lock (test_transcription.TranscriptionTests.test_stopped_server_waits_for_gpu_lock) ... ok
+test_tempo_map (test_transcription.TranscriptionTests.test_tempo_map) ... ok
+test_timed_rows (test_transcription.TranscriptionTests.test_timed_rows) ... ok
+test_transient_failure_retried_once (test_transcription.TranscriptionTests.test_transient_failure_retried_once) ... ok
+test_two_sources_sequential (test_transcription.TranscriptionTests.test_two_sources_sequential) ... ok
+test_english_default_and_russian_formatting (test_localization.LocalizationTests.test_english_default_and_russian_formatting) ... ok
+test_job_state_labels (test_localization.LocalizationTests.test_job_state_labels) ... ok
+test_language_paths_in_use_folder (test_localization.LocalizationTests.test_language_paths_in_use_folder) ... ok
+test_language_tables_have_same_keys (test_localization.LocalizationTests.test_language_tables_have_same_keys) ... ok
+test_normalize_language_codes (test_localization.LocalizationTests.test_normalize_language_codes) ... ok
+test_placeholders_match_between_languages (test_localization.LocalizationTests.test_placeholders_match_between_languages) ... ok
+test_progress_labels_russian_and_passthrough (test_localization.LocalizationTests.test_progress_labels_russian_and_passthrough) ... ok
+test_python_errors_follow_language (test_localization.LocalizationTests.test_python_errors_follow_language) ... ok
+
+----------------------------------------------------------------------
+Ran 34 tests in 5.752s
+
+OK
+
+=== Lua syntax
+PASS localization.lua
+PASS YuE2 REAPER.lua
+PASS presets.lua
+PASS prompt_wrap.lua
+PASS section_tags.lua
+PASS test_prompt_wrap.lua
+PASS test_prompt_wrap_lifecycle.lua
+PASS test_section_tags.lua
+PASS test_localization.lua
+PASS test_localization_ui.lua
+
+=== Prompt wrap
+Prompt wrap: 8 checks PASS
+Prompt wrap lifecycle: PASS
+
+=== Section tags
+Section tags: 29 checks PASS
+
+=== Localization
+Localization: 748 checks PASS
+Localization UI: 124 checks PASS
+
+=== Generated tracks folder button
+PASS open generated tracks folder
+
+=== Localization installers and desktop entry
+PASS installers copy localization modules
+PASS language persistence and lang.txt request wiring
+
+=== Bash syntax
+PASS Install.command
+PASS Update.command
+PASS Install_Transcription.command
+PASS Install_Separator.command
+
+=== Python byte compilation
+PASS
+
+=== Runner probe against installed Studio
+ok

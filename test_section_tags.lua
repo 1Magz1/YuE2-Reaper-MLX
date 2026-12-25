@@ -1,0 +1,40 @@
+-- Section tags append to Lyrics top-to-bottom and render rounded buttons.
+local tags=dofile('section_tags.lua')
+local function same(a,b,msg) assert(a==b,(msg or '')..': '..tostring(a)..' != '..tostring(b)) end
+
+local expected={'[Intro]','[Verse]','[Pre-Chorus]','[Chorus]','[Bridge]','[Interlude]','[Outro]'}
+same(#tags.tags,#expected,'tag count')
+for i,tag in ipairs(expected) do same(tags.tags[i],tag,'tag '..i) end
+
+same(tags.append('', '[Intro]'),'[Intro]','append empty')
+same(tags.append('[Intro]','[Verse]'),'[Intro]\n[Verse]','append line')
+same(tags.append('[Verse]\n','[Chorus]'),'[Verse]\n[Chorus]','append after newline')
+same(tags.append('[Verse]\n\n','[Bridge]'),'[Verse]\n\n[Bridge]','append after blank line')
+
+local labels,pushed,popped,sameLines={},0,0,0
+local I={
+  StyleVar_FrameRounding='StyleVar_FrameRounding',
+  PushStyleVar=function(ctx,idx,val)
+    same(idx,'StyleVar_FrameRounding','style var');same(val,9,'rounding');pushed=pushed+1
+  end,
+  PopStyleVar=function(ctx,count) same(count,1,'pop count');popped=popped+1 end,
+  SameLine=function(ctx) sameLines=sameLines+1 end,
+  Button=function(ctx,label)
+    labels[#labels+1]=label
+    return label=='[Bridge]'
+  end,
+}
+local changed,text=tags.draw(I,{},'[Intro]\n[Verse]')
+same(changed,true,'clicked')
+same(text,'[Intro]\n[Verse]\n[Bridge]','appended below')
+same(pushed,1,'pushed');same(popped,1,'popped');same(sameLines,#expected-1,'same lines')
+for i,tag in ipairs(expected) do same(labels[i],tag,'button '..i) end
+
+local clicked,unchanged=tags.draw({
+  StyleVar_FrameRounding='StyleVar_FrameRounding',
+  PushStyleVar=function() end,PopStyleVar=function() end,SameLine=function() end,
+  Button=function() return false end,
+},{},'keep')
+same(clicked,false,'no click flag');same(unchanged,'keep','no click text')
+same(type(text),'string','text stays string')
+print('Section tags: 29 checks PASS')

@@ -1,0 +1,784 @@
+-- YuE2 REAPER MLX | independent ReaScript front end, no bundled model.
+local r = reaper
+if not r.ImGui_GetBuiltinPath then
+  r.MB('Install ReaImGui via ReaPack and restart REAPER.', 'YuE2 REAPER', 0)
+  return
+end
+local ok, I = pcall(function()
+  return dofile(r.ImGui_GetBuiltinPath() .. '/imgui.lua')('0.9.3')
+end)
+if not ok then r.MB(tostring(I), 'ReaImGui unavailable', 0); return end
+
+local home = os.getenv('HOME')
+local root = home .. '/Library/Application Support/YuE2 REAPER'
+local media = home .. '/Music/YuE2 REAPER'
+local python = root .. '/Studio/.venv/bin/python'
+local bridge = root .. '/bridge.py'
+local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+local function exists(path)
+  local f = io.open(path, 'rb'); if f then f:close(); return true end
+  return false
+end
+local okLoc, loc = pcall(dofile, root .. '/localization.lua')
+if not okLoc then r.MB('Localization module missing. Run Update.command.', 'YuE2 REAPER', 0); return end
+local lang = loc.load(r.GetExtState('YuE2 REAPER MLX', 'language'))
+local languageIndex = loc.index(lang)
+local languageNames = {}
+for i, language in ipairs(loc.languages) do languageNames[i] = language.name end
+local function T(key, vars) return loc.t(lang, key, vars) end
+local function local_message(key, vars) return {key = key, vars = vars} end
+if not exists(python) or not exists(bridge) then
+  r.MB(T('err_install_first'), T('err_title'), 0); return
+end
+
+local function put(path, value)
+  local f, e = io.open(path, 'wb'); if not f then error(e) end
+  f:write(tostring(value)); f:close()
+end
+local function get(path)
+  local f = io.open(path, 'rb'); if not f then return nil end
+  local s = f:read('*a'); f:close(); return s
+end
+
+local function load_setting(key, default)
+  local v = r.GetExtState('YuE2 REAPER MLX', key)
+  if v == '' or v == nil then return default end
+  return v
+end
+
+local function save_setting(key, value)
+  r.SetExtState('YuE2 REAPER MLX', key, tostring(value), true)
+end
+
+local okPresets, categories = pcall(dofile, root .. '/presets.lua')
+if not okPresets then r.MB(T('err_presets_missing'), T('err_title'), 0); return end
+local category=1
+local presets=categories[category].items
+local output=1
+local outputKeys={'midi','audio','both'}
+local ctx = I.CreateContext('YuE2 REAPER MLX')
+local okWrap, wrapModule=pcall(dofile,root..'/prompt_wrap.lua')
+if not okWrap then r.MB(T('err_prompt_missing'), T('err_title'),0); return end
+local promptField=wrapModule.new(I,r,ctx)
+local okTags, sectionTags=pcall(dofile,root..'/section_tags.lua')
+if not okTags then r.MB(T('err_section_tags_missing'), T('err_title'),0); return end
+local changed
+local genre, style, bpm = 1, presets[1].style, presets[1].bpm
+local title, lyrics, instrumental = '', '[Intro]\n[Interlude]\n[Solo]\n[Outro]', true
+local duration, seed = 60, ''
+local quality, cot, low, budget = 1, 1, 1, 8
+local qualityKeys = {'fast', 'quality'}
+local cotKeys = {'full', 'melody', 'off'}
+local lowKeys = {'on', 'auto', 'off'}
+local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_items','wf_split','wf_stems'}
+local outputLabelKeys={'out_midi','out_audio','out_both'}
+local qualityLabelKeys={'quality_fast','quality_quality'}
+local cotLabelKeys={'cot_full','cot_melody','cot_off'}
+local lowLabelKeys={'low_on','low_auto','low_off'}
+local taskLabelKeys={'task_full','task_melody_chords','task_vocal_melody'}
+local auto, folder, state = true, nil, 'idle'
+local message = local_message('initial_message')
+local function message_text()
+  if type(message)=='table' then return T(message.key, message.vars) end
+  return message or ''
+end
+local active, submittedProject, submittedPos, requestedAuto = false, nil, nil, false
+local imported, audio, job, fraction, seconds = false, nil, '', -1, ''
+local midi, manifest, abc, midiTracks, exportDir, stems, stemsDir = nil, nil, nil, '', nil, nil, nil
+local workflow=1
+local selectedFiles={}
+local task=1
+local taskKeys={'full','melody-full','melody-vocal'}
+local engine=1
+local engineKeys={'sheetsage2','basic_pitch'}
+local engineLabelKeys={'engine_sheetsage2','engine_basic_pitch'}
+local bp_onset, bp_frame, bp_minlen = 0.5, 0.3, 128
+local bp_minf, bp_maxf = '', ''
+local bp_melodia, bp_pitchbends, bp_multiplepb, bp_tempo = true, true, false, 120
+local split_model=1
+local split_models={'htdemucs','htdemucs_ft','htdemucs_6s','mdx_q','mdx_extra_q'}
+local split_stems=4
+local split_stems_keys={2,4,6}
+local split_segment=7
+local split_two_stems='vocals'
+local split_import=true
+local split_source_mode=2  -- 1 = selected REAPER item, 2 = audio file
+local recovery = r.GetExtState('YuE2 REAPER MLX', 'last_job')
+
+-- Load persisted settings
+engine = tonumber(load_setting('engine', '1'))
+bp_onset = tonumber(load_setting('bp_onset', '0.5'))
+bp_frame = tonumber(load_setting('bp_frame', '0.3'))
+bp_minlen = tonumber(load_setting('bp_minlen', '128'))
+bp_minf = load_setting('bp_minf', '')
+bp_maxf = load_setting('bp_maxf', '')
+bp_melodia = load_setting('bp_melodia', 'true') == 'true'
+bp_pitchbends = load_setting('bp_pitchbends', 'true') == 'true'
+bp_multiplepb = load_setting('bp_multiplepb', 'false') == 'true'
+bp_tempo = tonumber(load_setting('bp_tempo', '120'))
+split_model = tonumber(load_setting('split_model', '1'))
+split_stems = tonumber(load_setting('split_stems', '4'))
+split_source_mode = tonumber(load_setting('split_source_mode', '2'))
+split_segment = tonumber(load_setting('split_segment', '7'))
+split_two_stems = load_setting('split_two_stems', 'vocals')
+split_import = load_setting('split_import', 'true') == 'true'
+local lastPoll, startTime = 0, 0
+
+local function launch(action, inputs)
+  if active then return end
+  local id = r.genGuid():gsub('[^%w]', '')
+  local candidate = root .. '/requests/' .. id
+  r.RecursiveCreateDirectory(candidate, 0)
+  put(candidate .. '/lang.txt', lang)
+  for k,v in pairs(inputs or {}) do put(candidate .. '/' .. k .. '.txt', v) end
+  folder, state, message, active = candidate, 'starting', local_message('starting_bridge'), true
+  audio, imported, job, fraction, seconds = nil, false, '', -1, ''
+  midi, manifest, abc, midiTracks, exportDir = nil, nil, nil, '', nil
+  startTime = r.time_precise()
+  submittedProject = r.EnumProjects(-1, '')
+  submittedPos = r.GetCursorPositionEx(submittedProject)
+  requestedAuto = auto and action ~= 'check'
+  local command = quote(python) .. ' ' .. quote(bridge) .. ' ' .. quote(folder) .. ' ' .. quote(action)
+  local st = quote(folder..'/state.txt')
+  local fallback = 'if ! /usr/bin/grep -Eq "^(state=(done|checked|failed|cancelled|error))$" ' .. st .. ' 2>/dev/null; then printf \'state=error\\nmessage=%s\\n\' ' .. quote(T('bridge_stopped')) .. ' > ' .. st .. '; fi'
+  local launched = os.execute('(' .. command .. '; ' .. fallback .. ') > ' .. quote(folder..'/worker.log') .. ' 2>&1 < /dev/null &')
+  if not launched then active=false; state='error'; message=local_message('err_launch_worker') end
+end
+
+local function do_import_audio(project, pos)
+  if not audio or not exists(audio) then message=local_message('err_audio_missing'); return end
+  if r.EnumProjects(-1, '') ~= project then message=local_message('err_project_changed_import_here'); return end
+  -- Insert into a new track without altering arrangement tempo or playback rate.
+  local src = r.PCM_Source_CreateFromFile(audio)
+  if not src then message=local_message('err_open_flac'); return end
+  local length, qn = r.GetMediaSourceLength(src)
+  if not length or length <= 0 or qn then
+    r.PCM_Source_Destroy(src); message=local_message('err_invalid_audio_duration'); return
+  end
+  r.Undo_BeginBlock2(project)
+  local index = r.CountTracks(project)
+  r.InsertTrackAtIndex(index, true)
+  local track = r.GetTrack(project, index)
+  if not track then r.PCM_Source_Destroy(src); r.Undo_EndBlock2(project,T('undo_import_flac_failed'),-1); message=local_message('err_create_track'); return end
+  local item = r.AddMediaItemToTrack(track)
+  local take = item and r.AddTakeToMediaItem(item)
+  if not take then
+    r.DeleteTrack(track); r.PCM_Source_Destroy(src)
+    r.Undo_EndBlock2(project,T('undo_import_flac_failed'),-1)
+    message=local_message('err_create_take'); return
+  end
+  if not r.SetMediaItemTake_Source(take, src) then
+    r.DeleteTrack(track); r.PCM_Source_Destroy(src)
+    r.Undo_EndBlock2(project,T('undo_import_flac_failed'),-1)
+    message=local_message('err_assign_source'); return
+  end
+  r.GetSetMediaTrackInfo_String(track, 'P_NAME', 'YuE2 | ' .. job:sub(1,8), true)
+  r.GetSetMediaItemTakeInfo_String(take, 'P_NAME', 'YuE2 | ' .. job:sub(1,8), true)
+  r.SetMediaItemInfo_Value(item, 'D_POSITION', pos)
+  r.SetMediaItemInfo_Value(item, 'D_LENGTH', length)
+  r.SetMediaItemInfo_Value(item, 'B_LOOPSRC', 0)
+  r.SetMediaItemInfo_Value(item, 'C_BEATATTACHMODE', 0)
+  r.SetMediaItemTakeInfo_Value(take, 'D_PLAYRATE', 1)
+  r.UpdateItemInProject(item)
+  r.TrackList_AdjustWindows(false)
+  r.UpdateArrange()
+  r.Undo_EndBlock2(project, T('undo_import_flac'), -1)
+  return true
+end
+
+local function read_manifest(path)
+  local raw=get(path)
+  if not raw then error(T('err_missing_midi_manifest')) end
+  local ppq, tracks, current = nil, {}, nil
+  local count=0
+  local secondsMode=false
+  for line in raw:gmatch('[^\r\n]+') do
+    local div=line:match('^PPQ\t(%d+)$')
+    if line=='SECONDS' then secondsMode=true; ppq=1
+    elseif div then ppq=tonumber(div)
+    else
+      local name,ending,anchor
+      if secondsMode then name,ending,anchor=line:match('^TRACK\t([^\t]+)\t([^\t]+)\t([^\t]+)$')
+      else name,ending=line:match('^TRACK\t([^\t]+)\t(%d+)$'); anchor=0 end
+      if name then
+        current={name=name,ending=tonumber(ending),anchor=tonumber(anchor),notes={}}
+        if not current.ending or current.ending<=0 or not current.anchor then error(T('err_invalid_track_timing')) end
+        tracks[#tracks+1]=current
+      else
+        local st,en,ch,pitch,vel=line:match('^N\t([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)$')
+        st,en,ch,pitch,vel=tonumber(st),tonumber(en),tonumber(ch),tonumber(pitch),tonumber(vel)
+        if not (current and st and en and ch and pitch and vel and st>=0 and en>st and en<=current.ending+0.00001 and ch<=15 and pitch<=127 and vel>=1 and vel<=127) then error(T('err_invalid_note_manifest')) end
+        current.notes[#current.notes+1]={st,en,ch,pitch,vel}
+        count=count+1
+      end
+    end
+  end
+  if not ppq or ppq<1 or #tracks<1 or count<1 or count>200000 then error(T('err_invalid_midi_manifest')) end
+  return ppq,tracks,secondsMode
+end
+
+local function do_import_midi(project,pos)
+  local ok, division, tracks, secondsMode=pcall(read_manifest,manifest)
+  if not ok then message=tostring(division); return false end
+  local created={}
+  local qn=r.TimeMap2_timeToQN(project,pos)
+  r.Undo_BeginBlock2(project)
+  r.PreventUIRefresh(1)
+  local success,err=xpcall(function()
+    for _,voice in ipairs(tracks) do
+      local index=r.CountTracks(project)
+      r.InsertTrackAtIndex(index,true)
+      local track=r.GetTrack(project,index)
+      if not track then error(T('err_cannot_create_midi_track')) end
+      created[#created+1]=track
+      local name='YuE2 MIDI | '..voice.name
+      r.GetSetMediaTrackInfo_String(track,'P_NAME',name,true)
+      local baseTime=pos+voice.anchor
+      if secondsMode and baseTime<0 then error(T('err_source_anchor')) end
+      local item
+      if secondsMode then
+        item=r.CreateNewMIDIItemInProj(track,baseTime,baseTime+voice.ending,false)
+      else
+        item=r.CreateNewMIDIItemInProj(track,qn,qn+voice.ending/division,true)
+      end
+      if not item then error(T('err_cannot_create_midi_item')) end
+      local take=r.GetActiveTake(item)
+      if not take then error(T('err_cannot_create_midi_take')) end
+      r.GetSetMediaItemTakeInfo_String(take,'P_NAME',name,true)
+      r.SetMediaItemInfo_Value(item,'B_LOOPSRC',0)
+      r.SetMediaItemInfo_Value(item,'C_BEATATTACHMODE',secondsMode and 0 or 1)
+      r.MIDI_DisableSort(take)
+      for _,n in ipairs(voice.notes) do
+        local st,en
+        if secondsMode then
+          st=r.MIDI_GetPPQPosFromProjTime(take,baseTime+n[1])
+          en=r.MIDI_GetPPQPosFromProjTime(take,baseTime+n[2])
+        else
+          st=r.MIDI_GetPPQPosFromProjQN(take,qn+n[1]/division)
+          en=r.MIDI_GetPPQPosFromProjQN(take,qn+n[2]/division)
+        end
+        if not r.MIDI_InsertNote(take,false,false,st,en,n[3],n[4],n[5],true) then
+          error(T('err_cannot_insert_note'))
+        end
+      end
+      r.MIDI_Sort(take)
+      r.UpdateItemInProject(item)
+    end
+  end,debug.traceback)
+  if not success then
+    for i=#created,1,-1 do r.DeleteTrack(created[i]) end
+  end
+  r.PreventUIRefresh(-1)
+  r.TrackList_AdjustWindows(false)
+  r.UpdateArrange()
+  r.Undo_EndBlock2(project,success and T('undo_import_midi') or T('undo_import_midi_failed'),-1)
+  if not success then message=tostring(err); return false end
+  return true
+end
+
+local function do_import(project,pos)
+  if r.EnumProjects(-1,'')~=project then message=local_message('err_project_changed_manual'); return end
+  local results={}
+  if audio then
+    local okAudio=do_import_audio(project,pos)
+    results[#results+1]=okAudio and T('flac_imported') or T('audio_error',{message=message_text()})
+    imported=imported or okAudio==true
+  end
+  if manifest then
+    local okMidi=do_import_midi(project,pos)
+    results[#results+1]=okMidi and T('midi_imported') or T('midi_error',{message=message_text()})
+    imported=imported or okMidi==true
+  end
+  message=table.concat(results,' | ')
+end
+
+-- Minimal JSON decoder for the simple flat object produced by bridge.
+-- Expects: {"key": "value with spaces", "key2": "value2"}
+local function json_decode(s)
+  local result = {}
+  if type(s) ~= 'string' then return result end
+  s = s:match('^{%s*(.*)%s*}$') or s
+  if s:match('^%s*$') then return result end
+  for k, v in s:gmatch('"([^"]-)":%s*"([^"]-)"') do
+    result[k] = v
+  end
+  return result
+end
+
+local function do_import_stems(project,pos)
+  if not stems then message=local_message('err_audio_missing'); return end
+  if r.EnumProjects(-1,'')~=project then message=local_message('err_project_changed_import_here'); return end
+  local ok,stems_table=pcall(function() return json_decode(stems) end)
+  if not ok then message=local_message('err_invalid_midi_manifest'); return end
+  r.Undo_BeginBlock2(project)
+  r.PreventUIRefresh(1)
+  local created={}
+  local success,err=xpcall(function()
+    for stem_name,stem_path in pairs(stems_table) do
+      local src=r.PCM_Source_CreateFromFile(stem_path)
+      if not src then error('Cannot open '..stem_name) end
+      local length,qn=r.GetMediaSourceLength(src)
+      if not length or length<=0 then r.PCM_Source_Destroy(src); error('Invalid length '..stem_name) end
+      local index=r.CountTracks(project)
+      r.InsertTrackAtIndex(index,true)
+      local track=r.GetTrack(project,index)
+      if not track then r.PCM_Source_Destroy(src); error('Cannot create track '..stem_name) end
+      created[#created+1]=track
+      r.GetSetMediaTrackInfo_String(track,'P_NAME','YuE2 Stem | '..stem_name,true)
+      local item=r.AddMediaItemToTrack(track)
+      local take=item and r.AddTakeToMediaItem(item)
+      if not take then r.DeleteTrack(track); r.PCM_Source_Destroy(src); error('Cannot create take '..stem_name) end
+      if not r.SetMediaItemTake_Source(take,src) then
+        r.DeleteTrack(track); r.PCM_Source_Destroy(src); error('Cannot assign source '..stem_name)
+      end
+      r.GetSetMediaItemTakeInfo_String(take,'P_NAME','YuE2 Stem | '..stem_name,true)
+      r.SetMediaItemInfo_Value(item,'D_POSITION',pos)
+      r.SetMediaItemInfo_Value(item,'D_LENGTH',length)
+      r.SetMediaItemInfo_Value(item,'B_LOOPSRC',0)
+      r.SetMediaItemInfo_Value(item,'C_BEATATTACHMODE',0)
+      r.SetMediaItemTakeInfo_Value(take,'D_PLAYRATE',1)
+      r.UpdateItemInProject(item)
+    end
+  end,debug.traceback)
+  if not success then
+    for i=#created,1,-1 do r.DeleteTrack(created[i]) end
+  end
+  r.PreventUIRefresh(-1)
+  r.TrackList_AdjustWindows(false)
+  r.UpdateArrange()
+  r.Undo_EndBlock2(project,success and 'Import YuE2 stems' or 'YuE2 stem import failed',-1)
+  if not success then message=tostring(err); return false end
+  return true
+end
+
+local function poll()
+  local now = r.time_precise()
+  if not active or now-lastPoll < .4 then return end
+  lastPoll=now
+  local raw = get(folder .. '/state.txt')
+  if not raw then
+    if now-startTime > 90 then active=false; state='error'; message=local_message('err_no_bridge_response') end
+    return
+  end
+  local values={}
+  for line in raw:gmatch('[^\r\n]+') do
+    local k,v = line:match('^([^=]+)=(.*)$')
+    if k then values[k]=v end
+  end
+  state, message = values.state or 'starting', values.message or ''
+  fraction=tonumber(values.fraction) or -1
+  if values.job and values.job ~= '' then
+    job=values.job; recovery=job
+    r.SetExtState('YuE2 REAPER MLX', 'last_job', job, true)
+  end
+  if state=='checked' then
+    local low = values.low and loc.bool(lang, values.low) or '?'
+    message=message .. T('checked_suffix',{low=low, budget=values.budget or '?', api=values.version or '?'})
+    if values.fake=='True' then message=message .. T('fake_suffix') end
+  end
+  if state=='done' then
+    audio, seconds=values.audio, values.seconds or ''
+    midi, manifest, abc, midiTracks,exportDir=values.midi, values.notes, values.abc, values.tracks or '',values.export_dir
+    if values.stems_json and values.stems_json~='' then
+      stems=values.stems_json; stemsDir=values.export_dir
+      if split_import then
+        local p=r.EnumProjects(-1,'')
+        do_import_stems(p,r.GetCursorPositionEx(p))
+      end
+    end
+    active=false
+    if requestedAuto and r.EnumProjects(-1, '')==submittedProject then
+      local resultMessage=message_text()
+      do_import(submittedProject, submittedPos)
+      message=message_text()..' | '..resultMessage
+    elseif requestedAuto then message=local_message('err_export_project_changed') end
+  elseif state=='error' or state=='failed' or state=='cancelled' or state=='checked' then active=false end
+end
+
+local function combo(label, options, selected)
+  if I.BeginCombo(ctx,label,options[selected]) then
+    for i,name in ipairs(options) do
+      if I.Selectable(ctx,name,i==selected) then selected=i end
+    end
+    I.EndCombo(ctx)
+  end
+  return selected
+end
+
+local function option_labels(keys)
+  local options={}
+  for i,key in ipairs(keys) do options[i]=T(key) end
+  return options
+end
+
+local function safe_field(x)
+  if tostring(x):find('[\r\n\t]') then error(T('err_filename_chars')) end
+  return tostring(x)
+end
+
+local function source_line(name,path,offset,length,anchor)
+  return table.concat({safe_field(name),safe_field(path),string.format('%.9f',offset),string.format('%.9f',length),string.format('%.9f',anchor)},'\t')
+end
+
+local function selected_sources()
+  local project=r.EnumProjects(-1,'')
+  local cursor=r.GetCursorPositionEx(project)
+  local n=r.CountSelectedMediaItems(project)
+  if n<1 or n>24 then error(T('err_select_items')) end
+  local lines={}
+  for i=0,n-1 do
+    local item=r.GetSelectedMediaItem(project,i)
+    local take=r.GetActiveTake(item)
+    if not take or r.TakeIsMIDI(take) then error(T('err_select_audio_items')) end
+    local src=r.GetMediaItemTake_Source(take)
+    if not src or r.GetMediaSourceParent(src) then error(T('err_section_source')) end
+    local path=r.GetMediaSourceFileName(src)
+    local offset=r.GetMediaItemTakeInfo_Value(take,'D_STARTOFFS')
+    local rate=r.GetMediaItemTakeInfo_Value(take,'D_PLAYRATE')
+    local pitch=r.GetMediaItemTakeInfo_Value(take,'D_PITCH')
+    local channel=r.GetMediaItemTakeInfo_Value(take,'I_CHANMODE')
+    local len=r.GetMediaItemInfo_Value(item,'D_LENGTH')
+    local pos=r.GetMediaItemInfo_Value(item,'D_POSITION')
+    local sourceLen,isQN=r.GetMediaSourceLength(src)
+    if not path or path=='' or isQN or offset<0 or offset+len>sourceLen+.02 or math.abs(rate-1)>0.0001 or math.abs(pitch)>0.0001 or channel~=0 or r.GetTakeNumStretchMarkers(take)>0 then
+      error(T('err_edited_source'))
+    end
+    local name=r.GetTakeName(take)
+    lines[#lines+1]=source_line(name,path,offset,len,pos-cursor)
+  end
+  return table.concat(lines,'\n')
+end
+
+local function selected_item_source()
+  local n=r.CountSelectedMediaItems(0)
+  if n~=1 then error(T('err_split_no_item')) end
+  local item=r.GetSelectedMediaItem(0,0)
+  local take=r.GetActiveTake(item)
+  if not take or r.TakeIsMIDI(take) then error(T('err_split_item_not_audio')) end
+  local src=r.GetMediaItemTake_Source(take)
+  if not src or r.GetMediaSourceParent(src) then error(T('err_section_source')) end
+  return r.GetMediaSourceFileName(src)
+end
+
+local function split_stems_controls()
+  I.TextWrapped(ctx,T('hint_split_stems'))
+  local sourceModes={T('split_source_item'),T('split_source_file')}
+  local sourceItems=table.concat(sourceModes,'\0')..'\0'
+  changed,split_source_mode=I.Combo(ctx,T('split_source'),split_source_mode-1,sourceItems,#sourceModes)
+  split_source_mode=split_source_mode+1
+  if split_source_mode==1 then
+    -- Режим: выбранный элемент в REAPER
+    I.TextWrapped(ctx,T('hint_split_source_item'))
+    local n=r.CountSelectedMediaItems(0)
+    I.Text(ctx,T('selected_audio_items',{count=n}))
+    if n==1 then
+      local item=r.GetSelectedMediaItem(0,0)
+      local take=r.GetActiveTake(item)
+      local src=take and r.GetMediaItemTake_Source(take)
+      local p=src and r.GetMediaSourceFileName(src)
+      I.TextWrapped(ctx,p or '(no audio source)')
+    else
+      I.TextWrapped(ctx,'—')
+    end
+  else
+    -- Режим: аудиофайл через диалог
+    if I.Button(ctx,T('choose_audio_file')) then
+      local yes,p=r.GetUserFileNameForRead('',T('select_audio_file'),'')
+      if yes and p~='' then selectedFiles={p} end
+    end
+    I.SameLine(ctx)
+    if I.Button(ctx,T('clear_files')) then selectedFiles={} end
+    for i,p in ipairs(selectedFiles) do I.TextWrapped(ctx,tostring(i)..'. '..p) end
+  end
+  I.Separator(ctx)
+  local models={}
+  for _,m in ipairs(split_models) do models[#models+1]=m end
+  changed,split_model=I.Combo(ctx,T('split_model'),split_model-1,table.concat(models,'\0')..'\0',#models)
+  split_model=split_model+1
+  local n_stems_opts={}
+  for _,n in ipairs(split_stems_keys) do n_stems_opts[#n_stems_opts+1]=tostring(n) end
+  local split_stems_pos=1
+  for i,v in ipairs(split_stems_keys) do
+    if v==split_stems then split_stems_pos=i; break end
+  end
+  changed,split_stems_pos=I.Combo(ctx,T('split_stems'),split_stems_pos-1,table.concat(n_stems_opts,'\0')..'\0',#n_stems_opts)
+  split_stems=split_stems_keys[split_stems_pos+1]
+  changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,30)
+  if split_models[split_model]=='htdemucs_6s' and split_stems==4 then
+    split_stems=6
+  end
+  if split_stems==2 then
+    local two_opts={'vocals','no_vocals'}
+    local known=false
+    for _,v in ipairs(two_opts) do if v==split_two_stems then known=true; break end end
+    if not known then split_two_stems='vocals' end
+    local two_pos=1
+    for i,v in ipairs(two_opts) do
+      if v==split_two_stems then two_pos=i; break end
+    end
+    changed,two_pos=I.Combo(ctx,T('split_two_stems'),two_pos-1,table.concat(two_opts,'\0')..'\0',#two_opts)
+    split_two_stems=two_opts[two_pos]
+  end
+  changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
+  I.Separator(ctx)
+  if I.Button(ctx,T('split_workflow'),-1,34) then
+    local ok,err=pcall(function()
+      local srcPath
+      if split_source_mode==1 then
+        srcPath=selected_item_source()
+      else
+        if #selectedFiles~=1 then error(T('err_choose_one_file')) end
+        srcPath=selectedFiles[1]
+      end
+      if not srcPath or srcPath=='' then error(T('err_split_no_source')) end
+      launch('split_stems',{source=srcPath,model=split_models[split_model],n_stems=tostring(split_stems),
+        segment=tostring(split_segment),two_stems=split_two_stems})
+    end)
+    if not ok then message=tostring(err) end
+  end
+end
+
+local function transcribe_controls()
+  local tasks=option_labels(taskLabelKeys)
+  task=combo(T('transcription_task'),tasks,task)
+  changed,engine_flag=I.Checkbox(ctx,T('transcription_engine'),engine==2)
+  if changed then engine = engine_flag and 2 or 1 end
+  local engines=option_labels(engineLabelKeys)
+  engine=combo(T('transcription_engine'),engines,engine)
+  if engine==2 then
+    I.TextWrapped(ctx,T('hint_transcription_engine'))
+    changed,bp_onset=I.SliderInt(ctx,T('bp_onset_threshold'),math.floor(bp_onset*100),0,100); bp_onset=bp_onset/100
+    changed,bp_frame=I.SliderInt(ctx,T('bp_frame_threshold'),math.floor(bp_frame*100),0,100); bp_frame=bp_frame/100
+    changed,bp_minlen=I.SliderInt(ctx,T('bp_min_note_length'),bp_minlen,50,500)
+    changed,bp_minf=I.InputText(ctx,T('bp_min_freq'),bp_minf)
+    changed,bp_maxf=I.InputText(ctx,T('bp_max_freq'),bp_maxf)
+    changed,bp_melodia=I.Checkbox(ctx,T('bp_melodia'),bp_melodia)
+    changed,bp_pitchbends=I.Checkbox(ctx,T('bp_pitch_bends'),bp_pitchbends)
+    changed,bp_multiplepb=I.Checkbox(ctx,T('bp_multiple_pb'),bp_multiplepb)
+    changed,bp_tempo=I.SliderInt(ctx,T('bp_midi_tempo'),bp_tempo,60,200)
+  end
+  changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
+  I.TextWrapped(ctx,T('hint_transcribe_offline'))
+  if workflow==4 then
+    I.TextWrapped(ctx,T('hint_transcribe_items'))
+    I.Text(ctx,T('selected_audio_items',{count=r.CountSelectedMediaItems(0)}))
+  else
+    if I.Button(ctx,T(workflow==3 and 'add_audio_file' or 'choose_audio_file')) then
+      local yes,path=r.GetUserFileNameForRead('',T('select_audio_file'),'')
+      if yes and path~='' then
+        if workflow~=3 then selectedFiles={path}
+        elseif #selectedFiles<24 then selectedFiles[#selectedFiles+1]=path end
+      end
+    end
+    I.SameLine(ctx)
+    if I.Button(ctx,T('clear_files')) then selectedFiles={} end
+    for i,path in ipairs(selectedFiles) do I.TextWrapped(ctx,tostring(i)..'. '..path) end
+    if workflow==5 then I.TextWrapped(ctx,T('hint_transcribe_split')) end
+  end
+  changed,auto=I.Checkbox(ctx,T('auto_import_midi'),auto)
+  if I.Button(ctx,T('transcribe_to_midi'),-1,34) then
+    local ok,inputs=pcall(function()
+      if workflow==4 then return selected_sources() end
+      local lines={}
+      if #selectedFiles<1 then error(T('err_choose_audio_first')) end
+      if workflow~=3 and #selectedFiles~=1 then error(T('err_choose_one_file')) end
+      for _,path in ipairs(selectedFiles) do
+        local name=path:match('([^/]+)$') or path
+        lines[#lines+1]=source_line(name,path,0,0,0)
+      end
+      return table.concat(lines,'\n')
+    end)
+    if not ok then message=tostring(inputs)
+    else launch('transcribe',{sources=inputs,task=taskKeys[task],engine=engineKeys[engine],budget=budget,transcribe_mode=workflow==5 and 'split' or workflow==4 and 'items' or 'files',
+      bp_onset=tostring(bp_onset),bp_frame=tostring(bp_frame),bp_minlen=tostring(bp_minlen),
+      bp_minf=bp_minf,bp_maxf=bp_maxf,bp_melodia=tostring(bp_melodia),bp_pitchbends=tostring(bp_pitchbends),
+      bp_multiplepb=tostring(bp_multiplepb),bp_tempo=tostring(bp_tempo)}) end
+  end
+end
+
+local function controls()
+  I.Text(ctx, 'YuE2 STUDIO / MLX LOCAL  v0.3')
+  I.TextWrapped(ctx, T('subtitle'))
+  local newLanguage=combo(T('language'),languageNames,languageIndex)
+  if newLanguage~=languageIndex then
+    languageIndex=newLanguage
+    lang=loc.languages[languageIndex].code
+    r.SetExtState('YuE2 REAPER MLX', 'language', lang, true)
+    if active and folder then put(folder..'/lang.txt',lang) end
+  end
+  I.Separator(ctx)
+  if not active then
+    if I.Button(ctx,T('check_start_studio')) then launch('check') end
+  end
+  if not active then I.SameLine(ctx) end
+  if I.Button(ctx,T('open_studio_browser')) then os.execute('/usr/bin/open http://127.0.0.1:8765/ &') end
+  I.SameLine(ctx)
+  if I.Button(ctx,T('open_tracks_folder')) then
+    r.RecursiveCreateDirectory(media, 0)
+    os.execute('/usr/bin/open ' .. quote(media) .. ' &')
+  end
+  if folder then
+    I.SameLine(ctx)
+    if I.Button(ctx,T('open_request_logs')) then os.execute('/usr/bin/open ' .. quote(folder) .. ' &') end
+  end
+  I.Separator(ctx)
+  local disabled = active
+  if disabled then I.BeginDisabled(ctx) end
+  local workflows=option_labels(workflowLabelKeys)
+  local wf=combo(T('workflow'),workflows,workflow)
+  if wf~=workflow then
+    workflow=wf; selectedFiles={}
+    if workflow~=1 then promptField:release() end
+  end
+  if workflow==6 then
+    split_stems_controls()
+  elseif workflow~=1 then
+    transcribe_controls()
+  else
+  local outputs=option_labels(outputLabelKeys)
+  output=combo(T('output_mode'),outputs,output)
+  if output==1 then I.TextWrapped(ctx,T('hint_midi_only')) end
+  if output~=2 then I.TextWrapped(ctx,T('hint_midi_import')) end
+  local groups={}
+  for i,g in ipairs(categories) do groups[i]=g.name end
+  local newcat=combo(T('genre_family'),groups,category)
+  if newcat~=category then
+    category=newcat; presets=categories[category].items; genre=1
+    style=presets[genre].style; bpm=presets[genre].bpm
+  end
+  local names={}
+  for i,p in ipairs(presets) do names[i]=p.name end
+  local newgenre=combo(T('genre_preset'),names,genre)
+  if newgenre~=genre then genre=newgenre; style=presets[genre].style; bpm=presets[genre].bpm end
+  I.SameLine(ctx)
+  if I.Button(ctx,T('reset_preset')) then style=presets[genre].style; bpm=presets[genre].bpm end
+  changed,title=I.InputText(ctx,T('title'),title)
+  I.Text(ctx,T('style_prompt'))
+  changed,style=promptField:draw(style)
+  changed,bpm=I.SliderInt(ctx,T('bpm_hint'),bpm,40,240)
+  changed,duration=I.SliderInt(ctx,T('seconds_hint'),duration,15,240)
+  I.TextWrapped(ctx,T('hint_bpm_duration'))
+  changed,instrumental=I.Checkbox(ctx,T('instrumental_request'),instrumental)
+  if changed and instrumental then lyrics='[Intro]\n[Interlude]\n[Solo]\n[Outro]' end
+  if changed and not instrumental then lyrics='[Verse]\n\n[Chorus]\n' end
+  I.Text(ctx,T('lyrics_sections'))
+  changed,lyrics=I.InputTextMultiline(ctx,'##lyrics',lyrics,-1,100)
+  changed,lyrics=sectionTags.draw(I,ctx,lyrics)
+  local qualities=option_labels(qualityLabelKeys)
+  quality=combo(T('generation'),qualities,quality)
+  if output~=2 and cot==3 then cot=1 end
+  local cots=option_labels(cotLabelKeys)
+  local cotOptions=output==2 and cots or {cots[1],cots[2]}
+  cot=combo(T('abc_planning'),cotOptions,cot)
+  changed,seed=I.InputText(ctx,T('seed'),seed)
+  I.Separator(ctx)
+  local lows=option_labels(lowLabelKeys)
+  low=combo(T('low_memory_global'),lows,low)
+  changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
+  I.TextWrapped(ctx,T('hint_recommended'))
+  changed,auto=I.Checkbox(ctx,T('auto_import_cursor'),auto)
+  if I.Button(ctx,T('generate'),-1,34) then
+    if style:match('^%s*$') or lyrics:match('^%s*$') then message=local_message('err_empty_style_lyrics')
+    else
+      local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ') .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds'
+      if instrumental then s=s .. ', instrumental, no vocals' end
+      launch('generate',{output=outputKeys[output],style=s,lyrics=lyrics,title=title,preset=qualityKeys[quality],cot=cotKeys[cot],seed=seed,budget=budget,low=lowKeys[low]})
+    end
+  end
+  end -- create/transcribe workflow
+  -- Persist user settings between sessions
+  save_setting('engine', engine)
+  save_setting('bp_onset', bp_onset)
+  save_setting('bp_frame', bp_frame)
+  save_setting('bp_minlen', bp_minlen)
+  save_setting('bp_minf', bp_minf)
+  save_setting('bp_maxf', bp_maxf)
+  save_setting('bp_melodia', bp_melodia)
+  save_setting('bp_pitchbends', bp_pitchbends)
+  save_setting('bp_multiplepb', bp_multiplepb)
+  save_setting('bp_tempo', bp_tempo)
+  save_setting('split_model', split_model)
+  save_setting('split_stems', split_stems)
+  save_setting('split_source_mode', split_source_mode)
+  save_setting('split_segment', split_segment)
+  save_setting('split_two_stems', split_two_stems)
+  save_setting('split_import', split_import)
+  if disabled then I.EndDisabled(ctx) end
+  I.Separator(ctx)
+  I.Text(ctx,T('status_line',{state=loc.state_label(lang,state)}))
+  I.SameLine(ctx)
+  if I.Button(ctx,T('copy_status')) then I.SetClipboardText(ctx, T('status_line',{state=loc.state_label(lang,state)})) end
+  local msg=message_text()
+  if msg~='' then
+    I.TextWrapped(ctx,msg)
+    I.SameLine(ctx)
+    if I.Button(ctx,T('copy_error')) then I.SetClipboardText(ctx, msg) end
+  else
+    I.TextWrapped(ctx,msg)
+  end
+  if job~='' then I.TextWrapped(ctx,T('job_line',{job=job})) end
+  if fraction>=0 then I.ProgressBar(ctx,fraction,-1,0,T('stage_percent',{percent=string.format('%.0f',fraction*100)})) end
+  if active then
+    if I.Button(ctx,T('cancel_job')) then put(folder..'/cancel','1'); message=local_message('cancellation_requested') end
+    I.TextWrapped(ctx,T('hint_keep_open'))
+  else
+    if audio or midi or manifest or stems then
+      if audio then I.TextWrapped(ctx, T('flac_ready',{seconds=seconds})) end
+      if manifest then I.TextWrapped(ctx, T('midi_ready',{tracks=midiTracks})) end
+      if stems then I.TextWrapped(ctx, T('split_done',{stems=stems})) end
+      if I.Button(ctx,T(imported and 'import_another_copy' or 'import_here_now')) then
+        local p=r.EnumProjects(-1,''); do_import(p,r.GetCursorPositionEx(p))
+      end
+      if stems and I.Button(ctx,T('import_stems_here')) then
+        local p=r.EnumProjects(-1,''); do_import_stems(p,r.GetCursorPositionEx(p))
+      end
+      if stems and I.Button(ctx,T('transcribe_stems')) then
+        local ok,err=pcall(function()
+          if not stemsDir then error(T('err_no_stems_dir')) end
+          -- Build sources list from stems JSON for transcription workflow 5 (split)
+          local sources_lines={}
+          for stem_name,stem_path in pairs(json_decode(stems)) do
+            sources_lines[#sources_lines+1]=stem_name..'\t'..stem_path..'\t0\t0\t0'
+          end
+          put(folder..'/sources.txt',table.concat(sources_lines,'\n'))
+          put(folder..'/task.txt','full')
+          put(folder..'/budget.txt','8')
+          put(folder..'/transcribe_mode.txt','files')
+          put(folder..'/engine.txt','basic_pitch')
+          workflow=5; selectedFiles={}
+        end)
+        if not ok then message=tostring(err) end
+      end
+      I.SameLine(ctx)
+      if I.Button(ctx,T('show_export')) then
+        if exportDir then os.execute('/usr/bin/open ' .. quote(exportDir) .. ' &')
+        elseif stemsDir then os.execute('/usr/bin/open ' .. quote(stemsDir) .. ' &')
+        elseif midi or audio then os.execute('/usr/bin/open -R ' .. quote(midi or audio) .. ' &') end
+      end
+      if abc and I.Button(ctx,T('show_abc_file')) then os.execute('/usr/bin/open -R ' .. quote(abc) .. ' &') end
+    end
+    if workflow==1 then
+      changed,recovery=I.InputText(ctx,T('recover_job_id'),recovery)
+      if I.Button(ctx,T('recover_monitor_job')) then launch('recover',{job=recovery,output=outputKeys[output]}) end
+    end
+  end
+end
+
+local first=true
+local function loop()
+  local success, err=xpcall(function()
+    poll()
+    if first then I.SetNextWindowSize(ctx,650,920,I.Cond_FirstUseEver); first=false end
+    local visible, open=I.Begin(ctx,'YuE2 REAPER MLX',true)
+    if visible then
+      local okDraw, errDraw=xpcall(controls,debug.traceback)
+      I.End(ctx)
+      if not okDraw then error(errDraw) end
+    else
+      promptField:release()
+    end
+    if open then r.defer(loop) end
+  end,debug.traceback)
+  if not success then r.MB(err,T('err_title'),0) end
+end
+r.defer(loop)

@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Local adapter for the documented YuE2 Studio HTTP API; no music engine here."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import threading
+import queue
+import localization
+import midi_export
+import stem_separation
+import urllib.error
+import urllib.request
+
+BASE = "http://127.0.0.1:8765"
+HOME = Path.home()
+ROOT = HOME / "Library/Application Support/YuE2 REAPER"
+STUDIO = ROOT / "Studio"
+MEDIA = HOME / "Music/YuE2 REAPER"
+# Ignore proxy environment variables and refuse redirects away from the local API.
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+def request(path, method="GET", payload=None, timeout=10):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error", {}).get("message", str(e))
+        except Exception:
+            msg = str(e)
+        raise RuntimeError(f"HTTP {e.code}: {msg}") from e
+
+def write_state(folder, state, message="", **fields):
+    def clean(x):
+        return str(x).replace("\r", " ").replace("\n", " ")
+    data = dict(state=state, message=message, **fields)
+    tmp = folder / "state.tmp"
+    tmp.write_text("\n".join(f"{k}={clean(v)}" for k, v in data.items())+"\n", encoding="utf-8")
+    tmp.replace(folder / "state.txt")
+
+def validated_status():
+    status = request("/api/status", timeout=3)
+    if not all(k in status for k in ("engine", "memory", "models", "queue", "presets")):
+        raise RuntimeError(localization.t("api_unexpected"))
+    return status
+
+def ensure_server(folder):
+    try:
+        return validated_status()
+    except urllib.error.URLError:
+        pass
+    write_state(folder, "starting", localization.t("studio_starting"))
+    executable = STUDIO / ".venv/bin/yue2-studio"
+    if not executable.exists():
+        raise RuntimeError(localization.t("studio_missing"))
+    log = ROOT / "studio.log"
+    env = dict(os.environ, MLX_ENABLE_TF32="0")
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
+    with log.open("ab") as out:
+        process = subprocess.Popen([str(executable), "--host", "127.0.0.1", "--port", "8765"],
+                                   cwd=STUDIO, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=out, stderr=out, start_new_session=True)
+    (ROOT / "studio.pid").write_text(str(process.pid))
+    for _ in range(60):
+        if (folder / "cancel").exists():
+            raise RuntimeError(localization.t("cancelled_before_submit"))
+        if process.poll() is not None:
+            # Another instance may have arrived concurrently; validate it.
+            try:
+                return validated_status()
+            except Exception:
+                raise RuntimeError(localization.t("studio_exited", log=log))
+        try:
+            return validated_status()
+        except urllib.error.URLError:
+            time.sleep(1)
+    raise RuntimeError(localization.t("studio_timeout", log=log))
+
+def configure(status, budget, low_memory):
+    mem = status["memory"]
+    if not mem["min_memory_budget_gib"] <= budget <= mem["max_memory_budget_gib"]:
+        raise RuntimeError(localization.t("budget_range"))
+    if status["queue"].get("running") or status["queue"].get("queued"):
+        raise RuntimeError(localization.t("queue_busy"))
+    settings = request("/api/settings", "PUT",
+                       {"memory_budget_gib": budget, "low_memory": low_memory})
+    if settings.get("low_memory") != low_memory or abs(settings.get("memory_budget_gib", 0)-budget) > .01:
+        raise RuntimeError(localization.t("settings_unconfirmed"))
+    if low_memory == "on" and settings.get("low_memory_effective") is not True:
+        raise RuntimeError(localization.t("low_memory_ineffective"))
+    return settings
+
+def read_input(folder, key):
+    return (folder / (key + ".txt")).read_text(encoding="utf-8").strip()
+
+def download(job_id, folder):
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise RuntimeError(localization.t("invalid_job_id"))
+    MEDIA.mkdir(parents=True, exist_ok=True)
+    dest = MEDIA / f"YuE2_{job_id}.flac"
+    partial = folder / "audio.part"
+    try:
+        with OPENER.open(BASE + f"/api/songs/{job_id}/audio.flac", timeout=120) as response:
+            if response.headers.get_content_type() not in ("audio/flac", "audio/x-flac", "application/octet-stream"):
+                raise RuntimeError(localization.t("download_type"))
+            with partial.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        with partial.open("rb") as f:
+            if f.read(4) != b"fLaC" or partial.stat().st_size < 42:
+                raise RuntimeError(localization.t("invalid_flac"))
+        # Move via a temp file on the same volume as the final media.
+        temp = dest.with_suffix(".flac.part")
+        shutil.copyfile(partial, temp)
+        temp.replace(dest)
+    finally:
+        partial.unlink(missing_ok=True)
+    return dest
+
+def final_abc(progress):
+    if (progress.get("type") == "abc" and progress.get("partial") is False
+            and isinstance(progress.get("text"), str) and progress["text"].strip()):
+        return progress["text"]
+    return None
+
+def watch_score(job_id, result):
+    """Capture the documented complete ABC event; no partial score is accepted."""
+    try:
+        req = urllib.request.Request(BASE+f"/api/jobs/{job_id}/events",
+                                     headers={"Accept":"text/event-stream"})
+        with OPENER.open(req, timeout=30) as response:
+            if response.headers.get_content_type() != "text/event-stream": return
+            event = ""
+            for raw in response:
+                line=raw.decode("utf-8").rstrip("\r\n")
+                if line.startswith("event:"):
+                    event=line[6:].strip()
+                elif line.startswith("data:"):
+                    if event=="done": return
+                    if event=="progress":
+                        score=final_abc(json.loads(line[5:].strip()))
+                        if score:
+                            result.put(score); return
+    except (OSError, ValueError, RuntimeError):
+        # If SSE is unavailable, use the completed artifact instead.
+        return
+
+def fetch_score(job_id):
+    with OPENER.open(BASE+f"/api/songs/{job_id}/score.abc",timeout=20) as response:
+        data=response.read(2_000_001)
+    if len(data)>2_000_000: raise RuntimeError(localization.t("abc_too_large"))
+    return data.decode("utf-8")
+
+def output_mode(folder):
+    p=folder/"output.txt"
+    mode=p.read_text().strip() if p.exists() else "audio"
+    if mode not in ("audio","midi","both"): raise RuntimeError(localization.t("invalid_output_mode"))
+    return mode
+
+def run(folder, action):
+    localization.use_folder(folder)
+    if action == "transcribe":
+        import transcription
+        transcription.run(folder,sys.modules[__name__])
+        return
+    if action == "split_stems":
+        _run_split_stems(folder, sys.modules[__name__])
+        return
+    status = ensure_server(folder)
+    if action == "check":
+        mem = status["memory"]
+        write_state(folder, "checked",
+                    localization.t("check_reachable_present" if status["models"]["present"] else "check_reachable_missing"),
+                    low=mem.get("low_memory_effective"), budget=mem.get("memory_budget_gib"),
+                    version=status.get("version", "?"), fake=status.get("fake", False))
+        return
+    mode=output_mode(folder)
+    if mode != "audio":
+        midi_export.converter()  # Fail before starting a costly job if missing.
+    if action == "recover":
+        job_id = read_input(folder, "job")
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise RuntimeError(localization.t("recover_id_format"))
+        job = request(f"/api/jobs/{job_id}")["job"]
+    else:
+        if not status["models"]["present"]:
+            raise RuntimeError(localization.t("models_missing"))
+        if status.get("fake"):
+            raise RuntimeError(localization.t("fake_mode"))
+        style, lyrics = read_input(folder, "style"), read_input(folder, "lyrics")
+        title = read_input(folder, "title")
+        preset, cot = read_input(folder, "preset"), read_input(folder, "cot")
+        budget = float(read_input(folder, "budget"))
+        low = read_input(folder, "low")
+        if not (style and lyrics and len(style) <= 2000 and len(lyrics) <= 20000 and len(title) <= 200):
+            raise RuntimeError(localization.t("generate_required"))
+        if preset not in ("fast", "quality") or cot not in ("full", "melody", "off") or low not in ("on", "auto", "off"):
+            raise RuntimeError(localization.t("invalid_generation_options"))
+        if mode != "audio" and cot=="off":
+            raise RuntimeError(localization.t("midi_needs_cot"))
+        seed_text = read_input(folder, "seed")
+        params = {"style": style, "lyrics": lyrics, "title": title or None, "cot": cot}
+        if seed_text:
+            seed = int(seed_text)
+            if not 0 <= seed < 2**31:
+                raise RuntimeError(localization.t("seed_range"))
+            params["seed"] = seed
+        configure(status, budget, low)
+        if (folder / "cancel").exists():
+            write_state(folder, "cancelled", localization.t("cancelled_before_submit"))
+            return
+        write_state(folder, "submitting", localization.t("submitting"))
+        job = request("/api/jobs", "POST", {"kind": "create", "preset": preset, "params": params})["job"]
+    job_id = job["id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise RuntimeError(localization.t("unsupported_job_id"))
+    (folder / "job_id.txt").write_text(job_id)
+    cancel_sent = False
+    early_stop = False
+    exported = None
+    score_failure = ""
+    score_queue = queue.SimpleQueue()
+    # Only cancel jobs this bridge itself submitted in MIDI-only mode.
+    early = mode=="midi" and action=="generate"
+    if early and job["status"] in ("queued","running"):
+        threading.Thread(target=watch_score,args=(job_id,score_queue),daemon=True).start()
+    failures = 0
+    while True:
+        # Pick up a language switch from the UI while this request is active.
+        localization.use_folder(folder)
+        state = job["status"]
+        user_cancel=(folder/"cancel").exists()
+        if state == "done":
+            if user_cancel and not early_stop:
+                write_state(folder,"cancelled",localization.t("import_cancelled_studio_remains"),job=job_id); return
+            fields={}
+            warnings=[]
+            if mode != "midi":
+                write_state(folder,"downloading",localization.t("downloading_flac"),job=job_id)
+                fields["audio"]=download(job_id,folder)
+                fields["seconds"]=(job.get("timing") or {}).get("audio_seconds","")
+            if mode != "audio":
+                try:
+                    if not exported:
+                        write_state(folder,"downloading",localization.t("converting_abc"),job=job_id)
+                        exported=midi_export.export(fetch_score(job_id),MEDIA,job_id,folder)
+                    fields.update(exported)
+                except Exception as e:
+                    if mode=="midi": raise
+                    warnings.append(localization.t("midi_failed", error=str(e)))
+            if job.get("truncated"): warnings.append(localization.t("truncated"))
+            write_state(folder,"done","; ".join(warnings) or localization.t("export_ready"),job=job_id,**fields)
+            return
+        if state in ("failed","cancelled"):
+            if early_stop and exported:
+                write_state(folder,"done",localization.t("midi_ready_early_stop"),job=job_id,**exported)
+                return
+            if action=="recover" and mode!="audio":
+                # Re-export a saved complete ABC from an earlier deliberate early stop.
+                saved=MEDIA/f"YuE2_{job_id}.abc"
+                manifest=MEDIA/f"YuE2_{job_id}.notes.tsv"
+                if saved.exists() and manifest.exists():
+                    exported=midi_export.export(saved.read_text(encoding="utf-8"),MEDIA,job_id,folder)
+                    write_state(folder,"done",localization.t("recovered_score"),job=job_id,**exported)
+                    return
+            write_state(folder,state,job.get("error") or localization.state_label(state),job=job_id)
+            return
+        if state not in ("queued","running"):
+            raise RuntimeError(localization.t("unknown_job_status", status=state))
+        progress=job.get("progress") or {}
+        raw_msg=progress.get("label") or progress.get("message") or progress.get("stage")
+        msg=localization.progress_label(raw_msg) if raw_msg else localization.state_label(state)
+        total,completed=progress.get("total"),progress.get("completed")
+        frac=min(1,max(0,completed/total)) if isinstance(total,(int,float)) and total>0 and isinstance(completed,(int,float)) else -1
+        if early and not user_cancel and not exported and not score_failure:
+            try:
+                score=score_queue.get_nowait()
+            except queue.Empty:
+                score=final_abc(progress)
+            if score:
+                try:
+                    write_state(folder,"running",localization.t("final_abc_validating"),job=job_id)
+                    exported=midi_export.export(score,MEDIA,job_id,folder)
+                except Exception as e:
+                    score_failure=str(e)
+        if early and exported and not user_cancel:
+            early_stop=True
+        message=(localization.t("midi_saved_stopping") if early_stop else
+                 localization.t("cancellation_requested") if user_cancel or cancel_sent else
+                 (localization.t("early_abc_unavailable", error=score_failure) if score_failure else msg))
+        write_state(folder,state,message,job=job_id,fraction=frac)
+        try:
+            if (user_cancel or early_stop) and not cancel_sent:
+                try:
+                    request(f"/api/jobs/{job_id}/cancel","POST")
+                except RuntimeError as e:
+                    if not str(e).startswith("HTTP 409:"): raise
+                cancel_sent=True
+            # A little faster polling while awaiting a finished ABC event.
+            time.sleep(0.75 if early and not early_stop else 2)
+            job=request(f"/api/jobs/{job_id}")["job"]
+            failures=0
+        except (OSError,RuntimeError,ValueError) as e:
+            failures+=1
+            if failures>=10:
+                raise RuntimeError(localization.t("connection_lost", job_id=job_id, error=str(e))) from e
+            write_state(folder,"reconnecting",str(e),job=job_id)
+            time.sleep(3)
+
+def _run_split_stems(folder, bridge):
+    """Separate a mix into stems and write results to state.txt for the UI."""
+    localization.use_folder(folder)
+    source_path = (folder / "source.txt").read_text(encoding="utf-8").strip()
+    if not source_path:
+        raise RuntimeError(localization.t("split_no_source"))
+    if not Path(source_path).is_file():
+        raise RuntimeError(localization.t("audio_missing"))
+    model_id = (folder / "model.txt").read_text(encoding="utf-8").strip() or "htdemucs"
+    if model_id not in stem_separation.MODELS:
+        raise RuntimeError(localization.t("invalid_split_model"))
+    try:
+        n_stems = int((folder / "n_stems.txt").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        n_stems = stem_separation.default_stems_for(model_id)
+    if n_stems not in (2, 4, 6):
+        n_stems = stem_separation.default_stems_for(model_id)
+    two_stems_target = (folder / "two_stems.txt").read_text(encoding="utf-8").strip() or "vocals"
+    try:
+        segment = int((folder / "segment.txt").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        segment = 7
+    env = dict(os.environ, MLX_ENABLE_TF32="0", HF_HUB_OFFLINE="1",
+               HF_HUB_CACHE=str(bridge.STUDIO / "models" / "hf-cache"))
+    sep_bin = str(ROOT / "separation" / "bin")
+    env["PATH"] = sep_bin + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
+    output = bridge.MEDIA / f"Stems_{Path(source_path).stem}"
+    stems = stem_separation.separate_mix(
+        source_path, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
+    names = stem_separation.stem_names(model_id, n_stems)
+    written = "; ".join(f"{n}={stems[n]}" for n in names if n in stems)
+    bridge.write_state(folder, "done", localization.t("split_done", stems=written),
+                       export_dir=str(output), stems_json=json.dumps({n: str(p) for n, p in stems.items()}))
+
+
+def main():
+    folder, action = Path(sys.argv[1]), sys.argv[2]
+    localization.use_folder(folder)
+    try:
+        if action not in ("check", "generate", "recover", "transcribe", "split_stems"):
+            raise RuntimeError(localization.t("unsupported_operation"))
+        ROOT.mkdir(parents=True, exist_ok=True)
+        with (ROOT / "bridge.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(localization.t("bridge_busy"))
+            run(folder, action)
+    except Exception as e:
+        jid = folder / "job_id.txt"
+        write_state(folder, "error", str(e), job=jid.read_text() if jid.exists() else "")
+        raise
+
+if __name__ == "__main__":
+    main()
