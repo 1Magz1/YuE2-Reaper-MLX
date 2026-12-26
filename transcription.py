@@ -181,7 +181,7 @@ def check_cli(studio,env,folder):
         raise RuntimeError(localization.t("runner_probe_failed"))
     return executable,helptext
 
-def clip_audio(source,dest,folder,env,log,max_seconds=300):
+def clip_audio(source,dest,folder,env,log):
     ffmpeg=find_tool("ffmpeg",env)
     ffprobe=find_tool("ffprobe",env)
     p=subprocess.run([ffprobe,"-v","error","-show_entries","format=duration","-of","json",str(source.path)],
@@ -191,8 +191,6 @@ def clip_audio(source,dest,folder,env,log,max_seconds=300):
     length=source.length or duration-source.offset
     if not math.isfinite(duration) or length<=0 or source.offset+length>duration+.1:
         raise RuntimeError(localization.t("invalid_crop", name=source.name))
-    if length>max_seconds:
-        raise RuntimeError(localization.t("source_too_long", name=source.name, seconds=max_seconds))
     # No effects, no replacement of silence, no synthesized material.
     cmd=[ffmpeg,"-nostdin","-hide_banner","-loglevel","error","-y","-i",source.path,
          "-ss",f"{source.offset:.9f}","-t",f"{length:.9f}","-map","0:a:0","-vn","-c:a","pcm_s16le",dest]
@@ -353,7 +351,7 @@ def run(folder,bridge):
             if (folder/"cancel").exists(): raise Cancelled()
             bridge.write_state(folder,"running",localization.t("preparing_audio", index=idx, total=len(sources)))
             clip=folder/f"source_{idx:02}.wav"
-            length=clip_audio(src,clip,folder,env,folder/f"source_{idx:02}.log",180 if mode=="split" else 300)
+            length=clip_audio(src,clip,folder,env,folder/f"source_{idx:02}.log")
             if mode=="split":
                 stems=separate(src,clip,folder,output/"Stems",env,bridge,budget)
                 for name in ("bass","vocals","other"):

@@ -117,6 +117,61 @@ class TranscriptionTests(unittest.TestCase):
             self.assertIn("Bass | Voice 1\t8.000000000\t0.000000000",manifest)
             self.assertIn("Lead | Voice 1\t8.000000000\t4.000000000",manifest)
 
+    def test_long_sources_reach_transcription_in_all_modes(self):
+        # Mock external programs, but exercise the actual crop/dispatch code
+        # with lengths above both of the former media-duration limits.
+        for mode in ("files", "items", "split"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                root=Path(td);folder=root/"req";folder.mkdir()
+                media=root/"media";media.mkdir()
+                src=root/"source.wav";src.touch()
+                offset,length,anchor=(0,0,0) if mode=="files" else (15,480,6)
+                expected=900 if mode=="files" else length
+                (folder/"sources.txt").write_text(f"Source\t{src}\t{offset}\t{length}\t{anchor}")
+                (folder/"task.txt").write_text("full")
+                (folder/"budget.txt").write_text("8")
+                (folder/"transcribe_mode.txt").write_text(mode)
+                mock_bridge=types.SimpleNamespace(STUDIO=root,MEDIA=media,ROOT=root,write_state=bridge.write_state)
+                crops=[]
+                def child(args,*a,**kw):
+                    if args[0]=="ffmpeg":
+                        crops.append((args,kw))
+                        Path(args[-1]).touch()
+                    else:
+                        midi_fixture(Path(args[args.index("--output")+1])/"score.mid")
+                def separate(source,clip,folder,out,env,bridge,budget):
+                    dest=out/"htdemucs"/clip.stem;dest.mkdir(parents=True)
+                    for name in ("bass","vocals","other","drums"):
+                        (dest/f"{name}.wav").touch()
+                    return dest
+                with patch.object(tr,"check_cli",return_value=(Path("mlx-yue"),"--cache-dir")), \
+                     patch.object(tr,"stop_idle_studio"),patch.object(tr,"wait_for_gpu",return_value=True), \
+                     patch.object(tr,"find_tool",side_effect=lambda name,env:name), \
+                     patch.object(tr.subprocess,"run",return_value=types.SimpleNamespace(stdout='{"format":{"duration":"900"}}')), \
+                     patch.object(tr,"run_child",side_effect=child),patch.object(tr,"separate",side_effect=separate) as separator:
+                    tr.run(folder,mock_bridge)
+                self.assertEqual(len(crops),1)
+                cmd,kwargs=crops[0]
+                self.assertEqual(float(cmd[cmd.index("-ss")+1]),offset)
+                self.assertEqual(float(cmd[cmd.index("-t")+1]),expected)
+                self.assertEqual(kwargs["timeout"],180)  # process timeout, not audio duration
+                self.assertEqual(separator.call_count,1 if mode=="split" else 0)
+                self.assertIn("state=done",(folder/"state.txt").read_text())
+                manifest=next(media.glob("*/combined.notes.tsv")).read_text()
+                label="bass" if mode=="split" else "Source"
+                self.assertIn(f"TRACK\t{label} | Voice 1\t{expected:.9f}\t{anchor:.9f}",manifest)
+
+    def test_long_crop_outside_source_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=Path(td)
+            src=tr.Source(folder/"source.wav","Source",200,800,0)
+            with patch.object(tr,"find_tool",side_effect=lambda name,env:name), \
+                 patch.object(tr.subprocess,"run",return_value=types.SimpleNamespace(stdout='{"format":{"duration":"900"}}')), \
+                 patch.object(tr,"run_child") as child:
+                with self.assertRaisesRegex(RuntimeError,"Invalid crop"):
+                    tr.clip_audio(src,folder/"clip.wav",folder,{},folder/"log")
+                child.assert_not_called()
+
     def test_sources_reject_negative_crop(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/"manifest.txt"

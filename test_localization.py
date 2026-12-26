@@ -45,7 +45,7 @@ class LocalizationTests(unittest.TestCase):
                          "Studio завершилась; см. studio.log")
         self.assertEqual(localization.t("midi_failed", error="abc2midi.log"),
                          "Ошибка MIDI: abc2midi.log")
-        self.assertIn("300", localization.t("source_too_long", name="lead.wav", seconds=300))
+        self.assertIn("lead.wav", localization.t("invalid_crop", name="lead.wav"))
         self.assertEqual(localization.t("midi_voice", number=2), "Голос 2")
         self.assertEqual(localization.t("midi_channel", name="Piano", channel=3), "Piano кан.3")
         self.assertEqual(localization.t("missing_key_xyz"), "missing_key_xyz")
