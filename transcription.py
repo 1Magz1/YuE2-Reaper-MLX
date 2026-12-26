@@ -17,6 +17,7 @@ import uuid
 import localization
 import midi_export
 import basic_pitch_transcribe
+import stem_separation
 from process_control import Cancelled, check_cancel, run_child
 
 RUNNER_NAME="transcribe_runner.py"
@@ -225,10 +226,7 @@ def write_manifest(path,rows):
 def separate(source,clip,folder,out,env,bridge,budget):
     exe=bridge.ROOT/"separation/bin/python"
     if not exe.exists(): raise RuntimeError(localization.t("separator_missing"))
-    sep_env=dict(env)
-    # Demucs is a local audio separator; it does not generate music.
-    sep_env.pop("HF_HUB_OFFLINE",None)
-    sep_env["TORCH_HOME"]=str(bridge.ROOT/"separation-cache")
+    sep_env=stem_separation.separator_environment(env, bridge.ROOT)
     localization.use_folder(folder)
     bridge.write_state(folder,"running",localization.t("separating"))
     run_child([exe,"-m","demucs","-n","htdemucs","-d","cpu","-j","1","--shifts","0",

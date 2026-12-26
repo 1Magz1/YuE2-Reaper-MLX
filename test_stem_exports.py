@@ -1,5 +1,6 @@
 """Regression tests for unique stem exports, using inert file fixtures."""
 import json
+import os
 import shutil
 import struct
 import tempfile
@@ -15,6 +16,54 @@ from process_control import Cancelled
 
 
 class StemExportTests(unittest.TestCase):
+    def test_both_workflows_reuse_the_same_checkpoint_cache(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            home=root/"home"; home.mkdir()
+            legacy=root/"separation-cache/hub/checkpoints"; legacy.mkdir(parents=True)
+            cache=home/".cache/torch"
+            checkpoints=cache/"hub/checkpoints"; checkpoints.mkdir(parents=True)
+            reused=legacy/"955717e8-8726e21a.th"; reused.write_bytes(b"legacy checkpoint fixture")
+            existing=legacy/"5c90dfd2-34c22ccb.th"; existing.write_bytes(b"old fixture")
+            (checkpoints/existing.name).write_bytes(b"existing canonical fixture")
+            (legacy/"unrelated.th").touch()
+            requested_env={"HOME":str(home),"PATH":"/usr/bin","HF_HUB_OFFLINE":"1"}
+            request=root/"request"; request.mkdir()
+            source=root/"source.wav"; source.touch()
+            exe=root/"separation/bin/python"; exe.parent.mkdir(parents=True); exe.touch()
+            for key,value in {"source":str(source),"model":"htdemucs","n_stems":"2",
+                              "two_stems":"bass","segment":"7"}.items():
+                (request/f"{key}.txt").write_text(value)
+            def fake_separator(input_path, output, model, count, target, segment, env, *args):
+                self.assertEqual(env["TORCH_HOME"],str(cache.resolve()))
+                self.assertNotIn("HF_HUB_OFFLINE",env)
+                return {"bass":output/"bass.wav","no_bass":output/"no_bass.wav"}
+            with patch.dict(os.environ,requested_env,clear=True), patch.object(bridge,"ROOT",root), \
+                 patch.object(bridge,"MEDIA",root/"media"), \
+                 patch.object(stem_separation,"separate_mix",side_effect=fake_separator) as split:
+                bridge.run(request,"split_stems")
+                split.assert_called_once()
+            fake_bridge=SimpleNamespace(ROOT=root,write_state=bridge.write_state)
+            with patch.object(transcription,"run_child") as child:
+                transcription.separate(None,source,request,root/"out",requested_env,fake_bridge,8)
+                env=child.call_args.args[2]
+                self.assertEqual(env["TORCH_HOME"],str(cache.resolve()))
+                self.assertNotIn("HF_HUB_OFFLINE",env)
+            self.assertTrue(os.path.samefile(reused,checkpoints/reused.name))
+            self.assertEqual(existing.read_bytes(),b"old fixture")
+            self.assertEqual((checkpoints/existing.name).read_bytes(),b"existing canonical fixture")
+            self.assertFalse((checkpoints/"unrelated.th").exists())
+            self.assertEqual(requested_env["HF_HUB_OFFLINE"],"1","input env not mutated")
+
+    def test_custom_torch_cache_settings_are_respected(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            env={"HOME":str(root),"XDG_CACHE_HOME":str(root/"xdg")}
+            self.assertEqual(stem_separation.separator_environment(env,root)["TORCH_HOME"],str((root/"xdg/torch").resolve()))
+            env["TORCH_HOME"]=str(root/"custom")
+            self.assertEqual(stem_separation.separator_environment(env,root)["TORCH_HOME"],str((root/"custom").resolve()))
+
     def test_segment_limits_are_applied_to_demucs_arguments(self):
         from unittest.mock import Mock
         for model,maximum in (("htdemucs",7),("htdemucs_ft",7),("htdemucs_6s",7),

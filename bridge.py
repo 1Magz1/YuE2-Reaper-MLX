@@ -374,6 +374,7 @@ def _run_split_stems(folder, bridge):
                HF_HUB_CACHE=str(bridge.STUDIO / "models" / "hf-cache"))
     sep_bin = str(ROOT / "separation" / "bin")
     env["PATH"] = sep_bin + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
+    env = stem_separation.separator_environment(env, bridge.ROOT)
     output = new_stem_output(bridge.MEDIA, source_path)
     try:
         separator_input = source_path

@@ -7,6 +7,8 @@ REAPER as individual audio tracks.
 """
 from __future__ import annotations
 
+import os
+import re
 import shutil
 from pathlib import Path
 
@@ -25,6 +27,36 @@ MODELS = {
 STEM_NAMES_4 = ("vocals", "drums", "bass", "other")
 STEM_NAMES_6 = ("vocals", "drums", "bass", "other", "piano", "guitar")
 HT_MODELS = {"htdemucs", "htdemucs_ft", "htdemucs_6s"}
+
+
+def separator_environment(env, root):
+    """Use the same Torch cache for both workflows, retaining existing weights."""
+    result = dict(env)
+    result.pop("HF_HUB_OFFLINE", None)
+    default_cache = Path(result.get("HOME", str(Path.home()))) / ".cache"
+    default_torch = Path(result.get("XDG_CACHE_HOME", str(default_cache))) / "torch"
+    cache = Path(result.get("TORCH_HOME", str(default_torch))).expanduser().resolve()
+    result["TORCH_HOME"] = str(cache)
+    checkpoints = cache / "hub" / "checkpoints"
+    legacy = Path(root) / "separation-cache" / "hub" / "checkpoints"
+    # Older Split mix to MIDI stored weights in its private cache. Demucs
+    # checkpoints are immutable hash-named files; link absent ones without
+    # copying, moving or overwriting either cache. On unsupported filesystems
+    # Torch can fetch missing weights normally on first use.
+    if legacy.is_dir() and legacy.resolve() != checkpoints.resolve():
+        for candidate in legacy.glob("*.th"):
+            if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{8}\.th", candidate.name):
+                continue
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            try:
+                checkpoints.mkdir(parents=True, exist_ok=True)
+                os.link(candidate, checkpoints / candidate.name)
+            except FileExistsError:
+                pass
+            except OSError as error:
+                print(f"Could not reuse checkpoint {candidate.name}: {error}", flush=True)
+    return result
 
 
 def normalize_segment(model_id: str, segment: int | None) -> int:

@@ -60,6 +60,27 @@ local function load_int(key, default, minimum, maximum)
   return value
 end
 
+-- Native ReaImGui colors (RRGGBBAA). All themes keep readable foregrounds
+-- and use an accent for the primary action, sliders and selected controls.
+local themes={
+  {name='Midnight Cyan',bg=0x0B121AFF,panel=0x121E2AFF,frame=0x182634FF,border=0x304657FF,hover=0x254358FF,accent=0x36B9D9FF,action=0x166A9FFF,active=0x207DABFF,text=0xE9F3FAFF,muted=0x9AAEBDFF},
+  {name='Graphite',bg=0x171A1FFF,panel=0x21262DFF,frame=0x282E37FF,border=0x414A56FF,hover=0x3B4B60FF,accent=0x80B6F5FF,action=0x395D91FF,active=0x456FAAFF,text=0xEDF1F5FF,muted=0xAAB4C2FF},
+  {name='Amethyst',bg=0x171424FF,panel=0x211B31FF,frame=0x2C2441FF,border=0x4C3E68FF,hover=0x44355FFF,accent=0xBF9AFFFF,action=0x6B479DFF,active=0x8159B8FF,text=0xF3EBFFFF,muted=0xC1AFD6FF},
+}
+local themeIndex=load_int('theme',1,1,#themes)
+local themeNames={}
+for i,t in ipairs(themes) do themeNames[i]=t.name end
+local function push_colors(context,colors)
+  local count=0
+  for key,color in pairs(colors) do
+    local id=rawget(I,'Col_'..key)
+    if type(id)=='number' and rawget(I,'PushStyleColor') then
+      I.PushStyleColor(context,id,color); count=count+1
+    end
+  end
+  return count
+end
+
 local okPresets, categories = pcall(dofile, root .. '/presets.lua')
 if not okPresets then r.MB(T('err_presets_missing'), T('err_title'), 0); return end
 local category=1
@@ -67,6 +88,27 @@ local presets=categories[category].items
 local output=1
 local outputKeys={'midi','audio','both'}
 local ctx = I.CreateContext('YuE2 REAPER MLX')
+local function apply_theme()
+  local t=themes[themeIndex]
+  return push_colors(ctx,{
+    Text=t.text,TextDisabled=t.muted,WindowBg=t.bg,ChildBg=t.bg,PopupBg=t.panel,
+    Border=t.border,BorderShadow=0x00000000,FrameBg=t.frame,FrameBgHovered=t.hover,FrameBgActive=t.hover,
+    TitleBg=t.panel,TitleBgActive=t.panel,TitleBgCollapsed=t.bg,
+    Button=t.frame,ButtonHovered=t.hover,ButtonActive=t.active,
+    Header=t.frame,HeaderHovered=t.hover,HeaderActive=t.active,
+    CheckMark=t.accent,SliderGrab=t.accent,SliderGrabActive=t.text,
+    Separator=t.border,SeparatorHovered=t.accent,SeparatorActive=t.accent,TextSelectedBg=t.hover,
+    ScrollbarBg=t.bg,ScrollbarGrab=t.border,ScrollbarGrabHovered=t.hover,ScrollbarGrabActive=t.accent,
+    ResizeGrip=t.border,ResizeGripHovered=t.accent,ResizeGripActive=t.accent,PlotHistogram=t.accent,
+  })
+end
+local function primary_button(label)
+  local t=themes[themeIndex]
+  local n=push_colors(ctx,{Button=t.action,ButtonHovered=t.active,ButtonActive=t.hover,Text=0xFFFFFFFF})
+  local clicked=I.Button(ctx,label,-1,36)
+  if n>0 then I.PopStyleColor(ctx,n) end
+  return clicked
+end
 local okWrap, wrapModule=pcall(dofile,root..'/prompt_wrap.lua')
 if not okWrap then r.MB(T('err_prompt_missing'), T('err_title'),0); return end
 local promptField=wrapModule.new(I,r,ctx)
@@ -693,7 +735,7 @@ local function split_stems_controls()
   end
   changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
   I.Separator(ctx)
-  if I.Button(ctx,T('split_workflow'),-1,34) then
+  if primary_button(T('split_workflow')) then
     local ok,err=pcall(function()
       local inputs={model=split_models[split_model],n_stems=tostring(split_stems),
         segment=tostring(split_segment),two_stems=split_two_stems}
@@ -757,7 +799,7 @@ local function transcribe_controls()
   end
   if is_split then I.TextWrapped(ctx,T('hint_transcribe_split')) end
   changed,auto=I.Checkbox(ctx,T('auto_import_midi'),auto)
-  if I.Button(ctx,T('transcribe_to_midi'),-1,34) then
+  if primary_button(T('transcribe_to_midi')) then
     local ok,inputs=pcall(function()
       if use_items then return selected_sources(true) end
       local lines={}
@@ -811,6 +853,8 @@ local function controls()
     r.SetExtState('YuE2 REAPER MLX', 'language', lang, true)
     if active and folder then put(folder..'/lang.txt',lang) end
   end
+  themeIndex=combo(T('theme'),themeNames,themeIndex)
+  save_setting('theme',themeIndex)
   I.Separator(ctx)
   if not active then
     if I.Button(ctx,T('check_start_studio')) then launch('check') end
@@ -882,7 +926,7 @@ local function controls()
   changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
   I.TextWrapped(ctx,T('hint_recommended'))
   changed,auto=I.Checkbox(ctx,T('auto_import_cursor'),auto)
-  if I.Button(ctx,T('generate'),-1,34) then
+  if primary_button(T('generate')) then
     if style:match('^%s*$') or lyrics:match('^%s*$') then message=local_message('err_empty_style_lyrics')
     else
       local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ') .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds'
@@ -993,11 +1037,15 @@ local function loop()
     -- pcall-guarded and counted so PopStyleVar pops exactly what was pushed.
     local styleVarsPushed = 0
     for _, sv in ipairs({
-      { 'StyleVar_FramePadding',    12, 9 },
-      { 'StyleVar_WindowRounding',  10 },
+      { 'StyleVar_WindowPadding',  12, 10 },
+      { 'StyleVar_ItemSpacing',      8, 7 },
+      { 'StyleVar_FramePadding',    10, 5 },
+      { 'StyleVar_WindowRounding',  8 },
       { 'StyleVar_FrameRounding',   6 },
       { 'StyleVar_ChildRounding',   8 },
       { 'StyleVar_PopupRounding',   6 },
+      { 'StyleVar_FrameBorderSize', 1 },
+      { 'StyleVar_GrabRounding',    6 },
     }) do
       local ok = pcall(function()
         if sv[3] then I.PushStyleVar(ctx, I[sv[1]], sv[2], sv[3])
@@ -1005,6 +1053,7 @@ local function loop()
       end)
       if ok then styleVarsPushed = styleVarsPushed + 1 end
     end
+    local colorsPushed=apply_theme()
     local visible, open=I.Begin(ctx,'YuE2 REAPER MLX',true)
     if visible then
       local okDraw, errDraw=xpcall(controls,debug.traceback)
@@ -1019,9 +1068,11 @@ local function loop()
       end
       I.End(ctx)
       if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
+      if colorsPushed > 0 then I.PopStyleColor(ctx,colorsPushed) end
       if not okDraw then error(errDraw) end
     else
       if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
+      if colorsPushed > 0 then I.PopStyleColor(ctx,colorsPushed) end
       if open then collapsedSeen=true end
       promptField:release()
     end
