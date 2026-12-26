@@ -111,10 +111,12 @@ local function run()
   local comboChoices,comboOptions={},{}
   local engineOptions={}
   local workflowOptions={}
+  local closeWindow=false
+  local comboValues={}
   local click,used
   local I={
     CreateContext=function() return {} end,
-    Begin=function() return true,true end,
+    Begin=function() return true,not closeWindow end,
     GetWindowSize=function() return 820,920 end,
     GetFontSize=function() return 14 end,
     CreateFont=function() return {} end,
@@ -138,6 +140,7 @@ local function run()
     end,
     Combo=function(_,label,value,items)
       comboOptions[label]=items
+      comboValues[label]=value
       local choice=comboChoices[label]
       if choice~=nil then comboChoices[label]=nil; return true,choice end
       return false,value
@@ -357,6 +360,31 @@ local function run()
   frame('Split mix to stems')
   same(read(root..'/requests/12/n_stems.txt'),'4','switch back to native four stems')
   finish(12)
+  -- Change the actual separator settings, close the script, and reopen it.
+  comboChoices['##split_model']=2
+  comboChoices['##split_stems']=0
+  comboChoices['##split_two_stems']=5
+  checkboxChoice={label='Import stems into REAPER',value=false}
+  frame()
+  same(persisted.workflow,'5','last workflow saved')
+  closeWindow=true
+  local fn=assert(pending); pending=nil; fn()
+  same(pending,nil,'window closed')
+  closeWindow=false
+  dofile('YuE2 REAPER.lua')
+  frame()
+  same(buttons['Split mix to stems'],true,'last workflow restored automatically')
+  same(buttons['Generate'],nil,'did not reset to Create')
+  same(comboValues['##split_model'],2,'six-stem model restored')
+  same(comboValues['##split_stems'],0,'two stems restored')
+  same(comboValues['##split_two_stems'],5,'guitar target restored')
+  same(persisted.split_import,'false','import preference retained')
+  frame('Choose audio file')
+  frame('Split mix to stems')
+  same(read(root..'/requests/13/model.txt'),'htdemucs_6s','reopened UI uses saved model')
+  same(read(root..'/requests/13/n_stems.txt'),'2','reopened UI uses saved count')
+  same(read(root..'/requests/13/two_stems.txt'),'guitar','reopened UI uses saved target')
+  finish(13)
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

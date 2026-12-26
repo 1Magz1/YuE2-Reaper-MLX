@@ -40,14 +40,24 @@ local function get(path)
   local s = f:read('*a'); f:close(); return s
 end
 
+local saved_settings={}
 local function load_setting(key, default)
   local v = r.GetExtState('YuE2 REAPER MLX', key)
-  if v == '' or v == nil then return default end
+  if v == '' or v == nil then v=default end
+  saved_settings[key]=v
   return v
 end
 
 local function save_setting(key, value)
-  r.SetExtState('YuE2 REAPER MLX', key, tostring(value), true)
+  value=tostring(value)
+  if saved_settings[key]==value then return end
+  r.SetExtState('YuE2 REAPER MLX', key, value, true)
+  saved_settings[key]=value
+end
+local function load_int(key, default, minimum, maximum)
+  local value=tonumber(load_setting(key,tostring(default)))
+  if not value or value%1~=0 or value<minimum or value>maximum then return default end
+  return value
 end
 
 local okPresets, categories = pcall(dofile, root .. '/presets.lua')
@@ -107,6 +117,23 @@ local mix_midi_source_mode=2
 local recovery = r.GetExtState('YuE2 REAPER MLX', 'last_job')
 
 -- Load persisted settings
+workflow=load_int('workflow',1,1,#workflowLabelKeys)
+task=load_int('transcription_task',1,1,#taskKeys)
+auto=load_setting('auto_import','true')=='true'
+budget=load_int('ram_budget',8,6,12)
+output=load_int('output_mode',1,1,#outputKeys)
+quality=load_int('generation_quality',1,1,#qualityKeys)
+cot=load_int('abc_planning',1,1,#cotKeys)
+if output~=2 and cot==3 then cot=1 end
+low=load_int('low_memory',1,1,#lowKeys)
+category=load_int('genre_family',1,1,#categories)
+presets=categories[category].items
+genre=load_int('genre_preset',1,1,#presets)
+style=presets[genre].style
+bpm=load_int('bpm_hint',presets[genre].bpm,40,240)
+duration=load_int('duration_hint',60,15,240)
+instrumental=load_setting('instrumental','true')=='true'
+if not instrumental then lyrics='[Verse]\n\n[Chorus]\n' end
 engine = tonumber(load_setting('engine', '1'))
 bp_onset = tonumber(load_setting('bp_onset', '0.5'))
 bp_frame = tonumber(load_setting('bp_frame', '0.3'))
@@ -873,6 +900,19 @@ local function controls()
   end
   end -- create/transcribe workflow
   -- Persist user settings between sessions
+  save_setting('workflow', workflow)
+  save_setting('transcription_task', task)
+  save_setting('auto_import', auto)
+  save_setting('ram_budget', budget)
+  save_setting('output_mode', output)
+  save_setting('generation_quality', quality)
+  save_setting('abc_planning', cot)
+  save_setting('low_memory', low)
+  save_setting('genre_family', category)
+  save_setting('genre_preset', genre)
+  save_setting('bpm_hint', bpm)
+  save_setting('duration_hint', duration)
+  save_setting('instrumental', instrumental)
   save_setting('engine', engine)
   save_setting('bp_onset', bp_onset)
   save_setting('bp_frame', bp_frame)

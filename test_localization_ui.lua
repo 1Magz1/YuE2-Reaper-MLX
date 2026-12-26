@@ -25,9 +25,9 @@ local function copyFile(src,dst)
 end
 
 local fakeHome
+local realExecute=os.execute
+local realGetenv=os.getenv
 local function runTests()
-  local realExecute=os.execute
-  local realGetenv=os.getenv
   local shellTmp=os.tmpname()
   realExecute('rm -f '..shellq(shellTmp))
   fakeHome=shellTmp
@@ -60,18 +60,20 @@ end
   end
 
   local extState={language='',lastJob=''}
+  local writes={}
   local function setExt(section,key,value,persist)
     same(section,'YuE2 REAPER MLX','extstate section')
     extState[key]=value
+    writes[key]=(writes[key] or 0)+1
     extState.setKey=key
     extState.persist=persist
-    extState.setCount=(extState.setCount or 0)+1
+    if key=='language' then extState.setCount=(extState.setCount or 0)+1 end
   end
   local function getExt(section,key)
     same(section,'YuE2 REAPER MLX','getextstate section')
     if key=='language' then return extState.language end
     if key=='last_job' then return extState.lastJob end
-    return ''
+    return extState[key] or ''
   end
 
   local deferred=nil
@@ -103,6 +105,8 @@ end
     CreateContext=function(name) same(name,'YuE2 REAPER MLX','context name'); return {} end,
     SetNextWindowSize=function() end,
     Begin=function(ctx,title,open) ui.windowTitle=title; return true,true end,
+    GetWindowSize=function() return 820,920 end,
+    Dummy=function() end,
     End=function() end,
     Text=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
     TextWrapped=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
@@ -116,6 +120,8 @@ end
       return false
     end,
     BeginCombo=function(ctx,label,preview)
+      -- The real UI puts the visible label above a hidden ImGui ID.
+      label=label:gsub('^##','')
       ui.combos[#ui.combos+1]={label=label,preview=preview}
       local choice=ui.select[label]
       ui.activeCombo=choice and {label=label,choice=choice} or nil
@@ -144,6 +150,10 @@ end
     end,
     Checkbox=function(ctx,label,value)
       ui.checks[#ui.checks+1]={label=label,value=value}
+      if ui.changeCheckbox and ui.changeCheckbox.label==label then
+        local nextValue=ui.changeCheckbox.value; ui.changeCheckbox=nil
+        return true,nextValue
+      end
       return false,value
     end,
     ProgressBar=function() end,
@@ -206,6 +216,9 @@ end
   same(combo('ABC planning').preview,'Full','English ABC preview')
   same(combo('Low Memory (Studio global)').preview,'On','English low memory preview')
   same(extState.setCount,nil,'no language write before selection')
+  same(next(writes),nil,'opening UI does not rewrite defaults')
+  frame()
+  same(next(writes),nil,'idle redraw does not write settings')
 
   -- Switch to Russian: UI changes immediately and persists.
   ui.select={['Language']='Русский'}
@@ -243,6 +256,21 @@ end
   truthy(hasButton('Транскрибировать в MIDI'),'Russian transcribe button')
   truthy(hasLabel('Только офлайн-транскрибация MLX. Простаивающая Studio, запущенная этим скриптом, будет остановлена для освобождения RAM. Новая песня не генерируется.'),'Russian offline hint')
   truthy(hasButton('Восстановить / отслеживать задание')==false,'recover hidden for transcribe workflow')
+  -- Change a persisted setting, redraw, and verify that only the change writes.
+  -- Use the actual translated labels from the localization module.
+  local loc=dofile('localization.lua')
+  local engineName=loc.t('ru','transcription_engine')
+  ui.select={[engineName]=loc.t('ru','engine_basic_pitch')}
+  frame()
+  same(extState.engine,'2','transcription engine persisted')
+  same(writes.engine,1,'changed engine written once')
+  ui.changeCheckbox={label=loc.t('ru','bp_pitch_bends'),value=false}
+  frame()
+  same(extState.bp_pitchbends,'false','pitch bends persisted')
+  same(writes.bp_pitchbends,1,'changed pitch bend written once')
+  frame()
+  same(writes.engine,1,'unchanged engine not rewritten')
+  same(writes.bp_pitchbends,1,'unchanged pitch bend not rewritten')
   ui.clickButton='Транскрибировать в MIDI'
   frame()
   truthy(ui.clickConsumed,'transcribe button clicked')
@@ -300,11 +328,39 @@ end
   truthy(hasLabel('Нажмите «Проверить / запустить Studio», чтобы начать.'),'reloaded Russian initial message')
   same(combo('Язык') and combo('Язык').preview,'Русский','reloaded Russian language preview')
   same(extState.setCount,nil,'reload does not rewrite language')
+  ui.select={['Сценарий']='Аудио в MIDI'}
+  frame()
+  same(combo(engineName).preview,loc.t('ru','engine_basic_pitch'),'saved engine restored')
+  local restoredPitchBends
+  for _,item in ipairs(ui.checks) do
+    if item.label==loc.t('ru','bp_pitch_bends') then restoredPitchBends=item.value end
+  end
+  same(restoredPitchBends,false,'saved pitch-bend checkbox restored')
+  same(writes.engine,1,'reload does not rewrite engine')
+  same(writes.bp_pitchbends,1,'reload does not rewrite pitch bends')
+  local taskName=loc.t('ru','transcription_task')
+  ui.select={[taskName]=loc.t('ru','task_melody_chords')}
+  ui.changeCheckbox={label=loc.t('ru','auto_import_midi'),value=false}
+  frame()
+  same(extState.workflow,'2','audio workflow saved')
+  same(extState.transcription_task,'2','transcription task saved')
+  same(extState.auto_import,'false','auto import preference saved')
+  deferred=nil
+  dofile('YuE2 REAPER.lua')
+  frame()
+  same(combo('Сценарий').preview,'Аудио в MIDI','audio workflow restored without reselection')
+  same(combo(taskName).preview,loc.t('ru','task_melody_chords'),'transcription task restored')
+  local restoredAuto
+  for _,item in ipairs(ui.checks) do
+    if item.label==loc.t('ru','auto_import_midi') then restoredAuto=item.value end
+  end
+  same(restoredAuto,false,'auto import preference restored')
 end
 
 local ok,err=xpcall(runTests,debug.traceback)
 -- Cleanup: the fake HOME location is our temporary path.
-if fakeHome then os.execute('rm -rf '..shellq(fakeHome)) end
+os.execute,os.getenv=realExecute,realGetenv
+if fakeHome then realExecute('rm -rf '..shellq(fakeHome)) end
 if not ok then
   error(err)
 end
