@@ -149,7 +149,7 @@ if not split_models[split_model] then split_model=1 end
 split_stems = tonumber(load_setting('split_stems', '4'))
 split_source_mode = tonumber(load_setting('split_source_mode', '2'))
 mix_midi_source_mode = load_setting('mix_midi_source_mode','2')=='1' and 1 or 2
-split_segment = tonumber(load_setting('split_segment', '7'))
+split_segment = load_int('split_segment',7,1,30)
 split_two_stems = load_setting('split_two_stems', 'vocals')
 split_import = load_setting('split_import', 'true') == 'true'
 local lastPoll, startTime = 0, 0
@@ -597,24 +597,13 @@ local function selected_sources(single)
     local len=r.GetMediaItemInfo_Value(item,'D_LENGTH')
     local pos=r.GetMediaItemInfo_Value(item,'D_POSITION')
     local sourceLen,isQN=r.GetMediaSourceLength(src)
-    if not path or path=='' or isQN or offset<0 or offset+len>sourceLen+.02 or math.abs(rate-1)>0.0001 or math.abs(pitch)>0.0001 or channel~=0 or r.GetTakeNumStretchMarkers(take)>0 then
+    if not path or path=='' or isQN or offset<0 or len<=0 or offset+len>sourceLen+.02 or math.abs(rate-1)>0.0001 or math.abs(pitch)>0.0001 or channel~=0 or r.GetTakeNumStretchMarkers(take)>0 then
       error(T('err_edited_source'))
     end
     local name=r.GetTakeName(take)
     lines[#lines+1]=source_line(name,path,offset,len,pos-cursor)
   end
   return table.concat(lines,'\n')
-end
-
-local function selected_item_source()
-  local n=r.CountSelectedMediaItems(0)
-  if n~=1 then error(T('err_split_no_item')) end
-  local item=r.GetSelectedMediaItem(0,0)
-  local take=r.GetActiveTake(item)
-  if not take or r.TakeIsMIDI(take) then error(T('err_split_item_not_audio')) end
-  local src=r.GetMediaItemTake_Source(take)
-  if not src or r.GetMediaSourceParent(src) then error(T('err_section_source')) end
-  return r.GetMediaSourceFileName(src)
 end
 
 local function split_stems_controls()
@@ -678,7 +667,10 @@ local function split_stems_controls()
   combo_font_pop(font3)
   combo_pad_pop(pad3)
   split_stems=split_stems_keys[split_stems_pos+1]
-  changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,30)
+  local max_segment=split_models[split_model]:match('^htdemucs') and 7 or 30
+  split_segment=math.min(split_segment,max_segment)
+  changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,max_segment)
+  I.TextWrapped(ctx,T('hint_split_segment'))
   if split_stems==2 then
     local two_opts={'vocals','drums','bass','other'}
     if six then two_opts[#two_opts+1]='piano'; two_opts[#two_opts+1]='guitar' end
@@ -703,16 +695,16 @@ local function split_stems_controls()
   I.Separator(ctx)
   if I.Button(ctx,T('split_workflow'),-1,34) then
     local ok,err=pcall(function()
-      local srcPath
+      local inputs={model=split_models[split_model],n_stems=tostring(split_stems),
+        segment=tostring(split_segment),two_stems=split_two_stems}
       if split_source_mode==1 then
-        srcPath=selected_item_source()
+        inputs.sources=selected_sources(true)
       else
         if #selectedFiles~=1 then error(T('err_choose_one_file')) end
-        srcPath=selectedFiles[1]
+        inputs.source=selectedFiles[1]
+        if not inputs.source or inputs.source=='' then error(T('err_split_no_source')) end
       end
-      if not srcPath or srcPath=='' then error(T('err_split_no_source')) end
-      launch('split_stems',{source=srcPath,model=split_models[split_model],n_stems=tostring(split_stems),
-        segment=tostring(split_segment),two_stems=split_two_stems})
+      launch('split_stems',inputs)
     end)
     if not ok then message=tostring(err) end
   end

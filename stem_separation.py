@@ -24,6 +24,14 @@ MODELS = {
 
 STEM_NAMES_4 = ("vocals", "drums", "bass", "other")
 STEM_NAMES_6 = ("vocals", "drums", "bass", "other", "piano", "guitar")
+HT_MODELS = {"htdemucs", "htdemucs_ft", "htdemucs_6s"}
+
+
+def normalize_segment(model_id: str, segment: int | None) -> int:
+    # Demucs 4 accepts integral seconds. HT models use a bounded training
+    # segment (7.8 s in installed htdemucs/6s); 7 is a safe common maximum.
+    maximum = 7 if model_id in HT_MODELS else 30
+    return min(segment if segment and segment > 0 else 7, maximum)
 
 
 def available_models():
@@ -67,6 +75,7 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
     check_cancel(folder)
     localization.use_folder(folder)
     names = stem_names(model_id, n_stems, two_stems_target)
+    segment = normalize_segment(model_id, segment)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     demucs = find_demucs(env)
@@ -75,8 +84,7 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
 
     args = list(demucs)
     args += ["-n", model_id, "--out", str(output_dir), "-d", "cpu", "-j", "1"]
-    if segment and segment > 0:
-        args += ["--segment", str(segment)]
+    args += ["--segment", str(segment)]
     if n_stems == 2:
         args += ["--two-stems", names[0]]
     args += [str(input_path)]

@@ -1,16 +1,89 @@
 """Regression tests for unique stem exports, using inert file fixtures."""
 import json
+import shutil
+import struct
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
 import bridge
 import stem_separation
+import transcription
 from process_control import Cancelled
 
 
 class StemExportTests(unittest.TestCase):
+    def test_segment_limits_are_applied_to_demucs_arguments(self):
+        from unittest.mock import Mock
+        for model,maximum in (("htdemucs",7),("htdemucs_ft",7),("htdemucs_6s",7),
+                              ("mdx_q",30),("mdx_extra_q",30)):
+            for requested,expected in ((1,1),(5,5),(7,7),(30,maximum),(999,maximum),(0,7),(-3,7),(None,7)):
+                with self.subTest(model=model,requested=requested), tempfile.TemporaryDirectory() as td:
+                    root=Path(td)
+                    output=root/"out"
+                    def fake_demucs(cmd,*args,**kwargs):
+                        self.assertEqual(cmd[cmd.index("--segment")+1],str(expected))
+                        self.assertIsNone(kwargs["timeout"],"segment does not set a duration timeout")
+                        path=output/model/"source"; path.mkdir(parents=True)
+                        for name in ("bass","no_bass"):
+                            (path/f"{name}.wav").touch()
+                    with patch.object(stem_separation,"find_demucs",return_value=["demucs"]), \
+                         patch.object(stem_separation,"run_child",side_effect=fake_demucs):
+                        stem_separation.separate_mix(root/"source.wav",output,model,2,"bass",
+                            requested,{},root,Mock())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg unavailable")
+    def test_selected_item_uses_only_its_audio_region(self):
+        # Non-musical PCM fixture: three constant sample blocks, middle block selected.
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            request=root/"request"; request.mkdir()
+            source=root/"whole mix.wav"
+            with wave.open(str(source),"wb") as wav:
+                wav.setparams((1,2,8000,0,"NONE","not compressed"))
+                wav.writeframes(struct.pack("<8000h", *([0]*2000+[1234]*4000+[-1000]*2000)))
+            for key,value in {"sources":f"Selected\t{source}\t0.25\t0.5\t4.0",
+                    "model":"htdemucs", "n_stems":"2", "two_stems":"bass", "segment":"7"}.items():
+                (request/f"{key}.txt").write_text(value)
+            original=source.read_bytes()
+            def fake_separator(input_path, output, *args):
+                self.assertEqual(Path(input_path),request/"selected_clip.wav")
+                self.assertTrue(output.name.startswith("Stems_whole mix_"))
+                with wave.open(input_path,"rb") as wav:
+                    self.assertEqual(wav.getnframes(),4000)
+                    self.assertEqual(wav.getframerate(),8000)
+                    self.assertEqual(wav.readframes(4000),struct.pack("<h",1234)*4000)
+                result={}
+                for name in ("bass","no_bass"):
+                    result[name]=output/f"{name}.wav"
+                    result[name].touch()
+                return result
+            with patch.object(bridge,"ROOT",root), patch.object(bridge,"MEDIA",root/"media"), \
+                 patch.object(stem_separation,"separate_mix",side_effect=fake_separator) as separate:
+                bridge.run(request,"split_stems")
+                separate.assert_called_once()
+            state=dict(line.split("=",1) for line in (request/"state.txt").read_text().splitlines())
+            self.assertEqual(state["state"],"done")
+            self.assertEqual(set(json.loads(state["stems_json"])),{"bass","no_bass"})
+            self.assertEqual(source.read_bytes(),original)
+
+    def test_cancel_during_item_crop_never_launches_separator(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            request=root/"request"; request.mkdir()
+            source=root/"source.wav"; source.touch()
+            for key,value in {"sources":f"Selected\t{source}\t1\t2\t0", "model":"htdemucs",
+                    "n_stems":"4", "two_stems":"vocals", "segment":"7"}.items():
+                (request/f"{key}.txt").write_text(value)
+            with patch.object(bridge,"ROOT",root), patch.object(bridge,"MEDIA",root/"media"), \
+                 patch.object(transcription,"clip_audio",side_effect=Cancelled), \
+                 patch.object(stem_separation,"separate_mix") as separate:
+                bridge.run(request,"split_stems")
+                separate.assert_not_called()
+            self.assertIn("state=cancelled",(request/"state.txt").read_text())
+
     def test_model_modes_and_two_stem_targets(self):
         from unittest.mock import Mock
         for model in stem_separation.MODELS:

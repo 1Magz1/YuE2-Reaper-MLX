@@ -82,7 +82,7 @@ local function run()
     GetMediaSourceFileName=function(path) return path end,
     GetMediaItemTakeInfo_Value=function(take,key)
       if key=='D_STARTOFFS' then return take.offset end
-      if key=='D_PLAYRATE' then return 1 end
+      if key=='D_PLAYRATE' then return take.rate or 1 end
       return 0
     end,
     GetMediaItemInfo_Value=function(item,key)
@@ -113,6 +113,7 @@ local function run()
   local workflowOptions={}
   local closeWindow=false
   local comboValues={}
+  local sliderChoices,sliderRanges={},{}
   local click,used
   local I={
     CreateContext=function() return {} end,
@@ -154,7 +155,12 @@ local function run()
       return false,value
     end,
     TextWrapped=function(_,value) texts[#texts+1]=value end,
-    SliderInt=function(_,_,value) return false,value end,
+    SliderInt=function(_,label,value,minimum,maximum)
+      sliderRanges[label]={minimum,maximum}
+      local choice=sliderChoices[label]
+      if choice~=nil then sliderChoices[label]=nil; return true,choice end
+      return false,value
+    end,
     InputText=function(_,_,value) return false,value end,
     Button=function(_,label)
       buttons[label]=true
@@ -385,6 +391,42 @@ local function run()
   same(read(root..'/requests/13/n_stems.txt'),'2','reopened UI uses saved count')
   same(read(root..'/requests/13/two_stems.txt'),'guitar','reopened UI uses saved target')
   finish(13)
+  currentProject=1; cursors[1]=2
+  comboChoices['##split_source']=0
+  selection[1].midi=true
+  frame('Split mix to stems')
+  same(#commands,13,'separator rejects MIDI item')
+  selection[1].midi=false; selection[1].rate=1.25
+  frame('Split mix to stems')
+  same(#commands,13,'separator rejects stretched item')
+  selection[1].rate=1
+  selection[2]={path=vocals,name='Other item',offset=0,length=1,pos=10}
+  frame('Split mix to stems')
+  same(#commands,13,'separator rejects multiple items')
+  selection[2]=nil
+  checkboxChoice={label='Import stems into REAPER',value=true}
+  frame('Split mix to stems')
+  local fourteenth=root..'/requests/14'
+  same(read(fourteenth..'/sources.txt'),itemManifest,'separator receives exact selected item region')
+  same(io.open(fourteenth..'/source.txt','rb'),nil,'no fallback to whole file')
+  cursors[1]=100
+  write(fourteenth..'/state.txt',state)
+  frame()
+  same(#positions,12,'cropped split imported once')
+  for i=10,12 do same(positions[i].pos,2,'cropped split retains original cursor placement') end
+  comboChoices['##split_model']=3
+  sliderChoices['Segment (seconds)']=30
+  frame('Split mix to stems')
+  same(sliderRanges['Segment (seconds)'][2],30,'MDX segment maximum')
+  same(read(root..'/requests/15/segment.txt'),'30','MDX sends chosen segment')
+  finish(15)
+  for offset,model in ipairs({0,1,2}) do
+    comboChoices['##split_model']=model
+    frame('Split mix to stems')
+    same(sliderRanges['Segment (seconds)'][2],7,'HTDemucs segment maximum')
+    same(read(root..'/requests/'..(15+offset)..'/segment.txt'),'7','HTDemucs sends safe clamped segment')
+    finish(15+offset)
+  end
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

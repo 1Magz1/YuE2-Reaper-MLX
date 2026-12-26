@@ -340,7 +340,18 @@ def new_stem_output(media, source_path):
 def _run_split_stems(folder, bridge):
     """Separate a mix into stems and write results to state.txt for the UI."""
     localization.use_folder(folder)
-    source_path = (folder / "source.txt").read_text(encoding="utf-8").strip()
+    source = None
+    if (folder / "sources.txt").is_file():
+        import transcription
+        sources = transcription.sources_from_file(folder / "sources.txt")
+        if len(sources) != 1:
+            raise ValueError(localization.t("choose_one_for_split"))
+        source = sources[0]
+        if source.length <= 0:
+            raise ValueError(localization.t("invalid_crop", name=source.name))
+        source_path = str(source.path)
+    else:
+        source_path = (folder / "source.txt").read_text(encoding="utf-8").strip()
     if not source_path:
         raise RuntimeError(localization.t("split_no_source"))
     if not Path(source_path).is_file():
@@ -365,8 +376,15 @@ def _run_split_stems(folder, bridge):
     env["PATH"] = sep_bin + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
     output = new_stem_output(bridge.MEDIA, source_path)
     try:
+        separator_input = source_path
+        if source is not None:
+            bridge.write_state(folder, "running", localization.t("preparing_audio", index=1, total=1))
+            clip = folder / "selected_clip.wav"
+            transcription.clip_audio(source, clip, folder, env, folder / "source_clip.log")
+            check_cancel(folder)
+            separator_input = str(clip)
         stems = stem_separation.separate_mix(
-            source_path, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
+            separator_input, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
         check_cancel(folder)
     except Cancelled:
         localization.use_folder(folder)
