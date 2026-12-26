@@ -114,11 +114,16 @@ local function run()
   local closeWindow=false
   local comboValues={}
   local sliderChoices,sliderRanges={},{}
+  local tableDepth=0
   local click,used
   local I={
     CreateContext=function() return {} end,
     Begin=function() return true,not closeWindow end,
     GetWindowSize=function() return 820,920 end,
+    GetContentRegionAvail=function() return 796 end,
+    BeginTable=function() tableDepth=tableDepth+1; return true end,
+    TableNextColumn=function() assert(tableDepth>0) end,
+    EndTable=function() assert(tableDepth>0); tableDepth=tableDepth-1 end,
     GetFontSize=function() return 14 end,
     CreateFont=function() return {} end,
     BeginCombo=function(_,label)
@@ -156,6 +161,7 @@ local function run()
     end,
     TextWrapped=function(_,value) texts[#texts+1]=value end,
     SliderInt=function(_,label,value,minimum,maximum)
+      label=label:gsub('^##','')
       sliderRanges[label]={minimum,maximum}
       local choice=sliderChoices[label]
       if choice~=nil then sliderChoices[label]=nil; return true,choice end
@@ -176,6 +182,7 @@ local function run()
     clock=clock+1
     local fn=assert(pending); pending=nil; fn()
     assert(pending,'UI stopped')
+    assert(tableDepth==0,'table stack leaked')
     if button then same(used,true,'button clicked: '..button) end
   end
   dofile('YuE2 REAPER.lua')

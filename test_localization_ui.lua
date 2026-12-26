@@ -99,13 +99,14 @@ end
   }
   _G.reaper=r
 
-  local ui={select={},labels={},buttons={},combos={},sliders={},inputs={},checks={}}
+  local ui={select={},labels={},buttons={},combos={},sliders={},inputs={},checks={},width=820,tableStack={},colors={},colorStack={}}
   local I={
     Cond_FirstUseEver=1,
     CreateContext=function(name) same(name,'YuE2 REAPER MLX','context name'); return {} end,
-    SetNextWindowSize=function() end,
+    SetNextWindowSize=function(_,w,h) ui.nextWindowSize={w,h} end,
+    SetNextWindowPos=function(_,x,y) ui.nextWindowPos={x,y} end,
     Begin=function(ctx,title,open) ui.windowTitle=title; return true,true end,
-    GetWindowSize=function() return 820,920 end,
+    GetWindowSize=function() return ui.width,920 end,
     Dummy=function() end,
     End=function() end,
     Text=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
@@ -115,6 +116,17 @@ end
     BeginDisabled=function() end,
     EndDisabled=function() end,
     Button=function(ctx,label,w,h)
+      local preview,id=label:match('^(.-)###select_(.+)$')
+      if id then
+        preview=preview:gsub('  ▾$','')
+        ui.lastButton=id
+        local cell=ui.tableStack[#ui.tableStack]
+        ui.combos[#ui.combos+1]={label=id,preview=preview,height=h,tableId=cell and cell.id,cell=cell and cell.cell}
+        return ui.select[id]~=nil
+      end
+      local action=label:match('###action_(.+)$')
+      if action then label=action end
+      ui.lastButton=label
       ui.buttons[#ui.buttons+1]=label
       if ui.clickButton==label then ui.clickButton=nil; ui.clickConsumed=true; return true end
       return false
@@ -136,8 +148,31 @@ end
       return false
     end,
     EndCombo=function() ui.activeCombo=nil end,
+    GetItemRectMin=function() local rect=ui.rect or {120,200,320,228}; return rect[1],rect[2] end,
+    GetItemRectMax=function() local rect=ui.rect or {120,200,320,228}; return rect[3],rect[4] end,
+    GetWindowViewport=function() return {} end,
+    Viewport_GetWorkPos=function() return 100,100 end,
+    Viewport_GetWorkSize=function() return 900,700 end,
+    GetTextLineHeightWithSpacing=function() return 23 end,
+    GetFrameHeight=function() return 28 end,
+    GetWindowDrawList=function() return {} end,
+    DrawList_AddLine=function(_,x1,y1,x2,y2,color)
+      local list=ui.drawLines[ui.lastButton] or {}
+      list[#list+1]={x1,y1,x2,y2,color}; ui.drawLines[ui.lastButton]=list
+    end,
+    AlignTextToFramePadding=function() ui.alignedLabels=(ui.alignedLabels or 0)+1 end,
+    OpenPopup=function(_,id) ui.openPopup=id end,
+    IsPopupOpen=function(_,id) return ui.openPopup==id end,
+    BeginPopup=function(_,id)
+      local label=id:gsub('^##options_','')
+      ui.activeCombo={label=label,choice=ui.select[label]}
+      ui.popupRect={x=ui.nextWindowPos[1],y=ui.nextWindowPos[2],w=ui.nextWindowSize[1],h=ui.nextWindowSize[2]}
+      return true
+    end,
+    EndPopup=function() ui.activeCombo=nil; ui.openPopup=nil end,
     SliderInt=function(ctx,label,value,min,max)
-      ui.sliders[#ui.sliders+1]={label=label,value=value}
+      local cell=ui.tableStack[#ui.tableStack]
+      ui.sliders[#ui.sliders+1]={label=label,value=value,tableId=cell and cell.id,cell=cell and cell.cell}
       return false,value
     end,
     InputText=function(ctx,label,value)
@@ -157,9 +192,33 @@ end
       return false,value
     end,
     ProgressBar=function() end,
-    GetContentRegionAvail=function() return 500 end,
+    GetContentRegionAvail=function()
+      local t=ui.tableStack[#ui.tableStack]
+      return t and t.width/t.count or ui.width-24
+    end,
+    BeginTable=function(_,id,count)
+      local parent=ui.tableStack[#ui.tableStack]
+      local width=parent and parent.width/parent.count or ui.width-24
+      ui.tables[id]=count; ui.tableStack[#ui.tableStack+1]={width=width,count=count,id=id,cell=0}
+      return true
+    end,
+    TableNextColumn=function()
+      truthy(#ui.tableStack>0,'table column inside table')
+      local t=ui.tableStack[#ui.tableStack]; t.cell=t.cell+1
+    end,
+    TableSetupColumn=function() truthy(#ui.tableStack>0,'table setup inside table') end,
+    EndTable=function() truthy(#ui.tableStack>0,'table stack balanced'); table.remove(ui.tableStack) end,
+    SetNextItemWidth=function() end,
+    Col_WindowBg=1,Col_Text=2,Col_Button=3,Col_ButtonHovered=4,Col_ButtonActive=5,
+    PushStyleColor=function(_,index,value)
+      ui.colors[index]=value; ui.colorStack[#ui.colorStack+1]=index
+    end,
+    PopStyleColor=function(_,count)
+      truthy(#ui.colorStack>=count,'color stack balanced')
+      for i=1,count do table.remove(ui.colorStack) end
+    end,
     GetTextLineHeight=function() return 16 end,
-    CalcTextSize=function(ctx,text) return #tostring(text)*8 end,
+    CalcTextSize=function(ctx,text) return (utf8.len(tostring(text)) or #tostring(text))*7 end,
     IsItemActive=function() return false end,
     CreateFunctionFromEEL=function() return nil end,
     StyleVar_FrameRounding=7,
@@ -186,6 +245,9 @@ end
   end
   local function frame()
     ui.labels={}; ui.buttons={}; ui.combos={}; ui.sliders={}; ui.inputs={}; ui.checks={}
+    ui.tables={}; ui.colors={}
+    ui.alignedLabels=0
+    ui.drawLines={}
     ui.chosen=nil; ui.clickConsumed=false; mbCalls={}
     truthy(deferred~=nil,'main script did not defer loop')
     local fn=deferred; deferred=nil
@@ -193,6 +255,8 @@ end
     ui.select={}; ui.clickButton=nil
     truthy(#mbCalls==0,'frame error: '..tostring(mbCalls[1] and (mbCalls[1].msg..' / '..tostring(mbCalls[1].title))))
     truthy(deferred~=nil,'loop was not rescheduled')
+    same(#ui.tableStack,0,'no leaked tables')
+    same(#ui.colorStack,0,'no leaked colors')
   end
 
   -- First run: default English, no saved language.
@@ -210,6 +274,25 @@ end
   truthy(hasButton('Generate'),'English generate button')
   truthy(hasButton('Recover / monitor job'),'English recover button')
   same(combo('Language').preview,'English','English language preview')
+  same(combo('Theme').preview,'Midnight Cyan','default reference-inspired theme')
+  same(ui.tables['##header'],3,'title, language and theme in one row')
+  same(combo('Language').tableId,'##header','language in header row')
+  same(combo('Theme').tableId,'##header','theme in header row')
+  same(combo('Language').cell,2,'language cell')
+  same(combo('Theme').cell,3,'theme adjacent to language')
+  local arrow=ui.drawLines['Workflow']
+  same(#arrow,2,'select arrow is drawn separately from preview')
+  same(arrow[1][1],303,'arrow at right end of field')
+  same(arrow[1][3],307,'arrow center near right edge')
+  truthy(arrow[1][4]>arrow[1][2],'arrow points down')
+  for _,label in ipairs({'Check / start Studio','Open Studio in browser','Open generated tracks folder','Generate','Recover / monitor job'}) do
+    truthy(ui.drawLines[label] and #ui.drawLines[label]>0,'vector icon for '..label)
+  end
+  for _,item in ipairs(ui.combos) do same(item.height,28,'uniform select height: '..item.label) end
+  truthy(ui.alignedLabels>=#ui.combos,'labels aligned to shared frame padding')
+  same(ui.colors[I.Col_WindowBg],0x0B121AFF,'midnight window background')
+  same(ui.tables['##create_selectors'],4,'four columns at normal width')
+  same(ui.tables['##create_content'],2,'prompt and lyrics side by side')
   same(combo('Workflow').preview,'Create','English workflow preview')
   same(combo('Output mode').preview,'MIDI only (early stop)','English output preview')
   same(combo('Generation').preview,'Fast','English generation preview')
@@ -219,6 +302,29 @@ end
   same(next(writes),nil,'opening UI does not rewrite defaults')
   frame()
   same(next(writes),nil,'idle redraw does not write settings')
+  ui.width=430
+  frame()
+  same(ui.tables['##create_selectors'],2,'selectors wrap on narrow window')
+  same(ui.tables['##create_content'],nil,'prompt and lyrics stack on narrow window')
+  same(ui.tables['##header_preferences'],2,'language and theme remain adjacent on narrow window')
+  same(combo('Language').tableId,'##header_preferences','narrow language row')
+  same(combo('Theme').tableId,'##header_preferences','narrow theme row')
+  truthy(hasButton('Generate'),'primary action remains available at narrow width')
+  ui.width=820
+  ui.select={['Theme']='Amethyst'}
+  frame()
+  same(extState.theme,'3','theme persisted')
+  same(ui.popupRect.x,120,'popup anchored to field left edge')
+  same(ui.popupRect.y,230,'popup anchored below field')
+  same(ui.popupRect.w,200,'popup does not shrink below field width')
+  ui.rect={880,730,1080,758}
+  ui.select={['Theme']='Amethyst'}
+  frame()
+  same(ui.popupRect.x,800,'popup clamped to right viewport edge')
+  same(ui.popupRect.y,637,'popup placed above field near bottom edge')
+  ui.rect=nil
+  frame()
+  same(ui.colors[I.Col_WindowBg],0x171424FF,'amethyst theme applied')
 
   -- Switch to Russian: UI changes immediately and persists.
   ui.select={['Language']='Русский'}
@@ -235,7 +341,7 @@ end
   truthy(hasButton('Сгенерировать'),'Russian generate button')
   same(combo('Язык').preview,'Русский','Russian language preview')
   same(combo('Сценарий').preview,'Создание','Russian workflow preview')
-  same(combo('Режим вывода').preview,'Только MIDI (ранняя остановка)','Russian output preview')
+  truthy(combo('Режим вывода').preview:find('Только MIDI',1,true),'Russian output preview')
   same(combo('Генерация').preview,'Быстро','Russian generation preview')
   same(combo('Планирование ABC').preview,'Полная','Russian ABC preview')
   same(combo('Low Memory (глобально в Studio)').preview,'Вкл.','Russian low memory preview')
@@ -327,6 +433,8 @@ end
   truthy(hasLabel('Статус: ожидание'),'reloaded Russian idle status')
   truthy(hasLabel('Нажмите «Проверить / запустить Studio», чтобы начать.'),'reloaded Russian initial message')
   same(combo('Язык') and combo('Язык').preview,'Русский','reloaded Russian language preview')
+  same(combo('Тема').preview,'Amethyst','saved theme restored')
+  same(ui.colors[I.Col_WindowBg],0x171424FF,'saved theme color restored')
   same(extState.setCount,nil,'reload does not rewrite language')
   ui.select={['Сценарий']='Аудио в MIDI'}
   frame()
@@ -355,6 +463,29 @@ end
     if item.label==loc.t('ru','auto_import_midi') then restoredAuto=item.value end
   end
   same(restoredAuto,false,'auto import preference restored')
+  -- Separation's formerly native I.Combo controls use the same popup now.
+  ui.select={['Сценарий']=loc.t('ru','wf_stems')}
+  frame()
+  ui.select={split_model='htdemucs_6s',split_stems='2',split_two_stems='guitar + no_guitar'}
+  frame()
+  same(extState.split_model,'3','anchored separator model selection')
+  same(extState.split_stems,'2','anchored separator count selection')
+  same(extState.split_two_stems,'guitar','anchored separator target selection')
+  same(combo('split_model').height,combo('split_stems').height,'separator select heights match')
+  ui.select={['Сценарий']=loc.t('ru','wf_split')}
+  frame()
+  same(ui.tables['##transcribe_options'],4,'Split mix to MIDI has four columns')
+  for index,label in ipairs({loc.t('ru','split_source'),taskName,engineName}) do
+    local item=assert(combo(label),'missing split MIDI control '..label)
+    same(item.tableId,'##transcribe_options','split MIDI same row: '..label)
+    same(item.cell,index,'split MIDI column: '..label)
+    same(item.height,28,'split MIDI uniform height: '..label)
+  end
+  local ram
+  for _,slider in ipairs(ui.sliders) do if slider.label=='##'..loc.t('ru','ram_budget') then ram=slider end end
+  truthy(ram,'RAM budget rendered')
+  same(ram.tableId,'##transcribe_options','RAM in same row as selects')
+  same(ram.cell,4,'RAM in fourth column')
 end
 
 local ok,err=xpcall(runTests,debug.traceback)

@@ -102,10 +102,63 @@ local function apply_theme()
     ResizeGrip=t.border,ResizeGripHovered=t.accent,ResizeGripActive=t.accent,PlotHistogram=t.accent,
   })
 end
-local function primary_button(label)
+-- Small, font-independent line icons. Coordinates are normalized to 0..1
+-- and rendered inside the same native buttons (no extra hit targets).
+local icon_paths={
+  power={{.5,.05,.5,.48},{.28,.22,.1,.43,.12,.72,.3,.9,.7,.9,.88,.72,.9,.43,.72,.22}},
+  globe={{.5,.05,.79,.14,.95,.5,.79,.86,.5,.95,.21,.86,.05,.5,.21,.14,.5,.05},{.5,.05,.32,.3,.32,.7,.5,.95,.68,.7,.68,.3,.5,.05},{.08,.5,.92,.5}},
+  folder={{.08,.83,.08,.2,.4,.2,.48,.34,.92,.34,.92,.83,.08,.83}},
+  file={{.22,.06,.62,.06,.83,.27,.83,.94,.22,.94,.22,.06},{.62,.06,.62,.27,.83,.27},{.34,.45,.7,.45},{.34,.62,.7,.62}},
+  wave={{.1,.42,.1,.58},{.3,.24,.3,.76},{.5,.05,.5,.95},{.7,.24,.7,.76},{.9,.42,.9,.58}},
+  midi={{.08,.18,.92,.18,.92,.82,.08,.82,.08,.18},{.28,.18,.28,.82},{.5,.18,.5,.82},{.72,.18,.72,.82},{.17,.18,.17,.46},{.4,.18,.4,.46},{.62,.18,.62,.46}},
+  split={{.06,.5,.35,.5,.55,.22,.9,.22},{.35,.5,.55,.78,.9,.78},{.75,.08,.9,.22,.75,.36},{.75,.64,.9,.78,.75,.92}},
+  add={{.5,.12,.5,.88},{.12,.5,.88,.5}},
+  clear={{.18,.18,.82,.82},{.82,.18,.18,.82}},
+  reset={{.82,.3,.68,.12,.32,.1,.12,.3,.1,.7,.3,.9,.7,.9,.9,.68},{.82,.06,.82,.3,.58,.3}},
+  copy={{.12,.28,.12,.93,.72,.93,.72,.28,.12,.28},{.32,.2,.32,.07,.92,.07,.92,.75,.8,.75}},
+  alert={{.5,.08,.95,.88,.05,.88,.5,.08},{.5,.34,.5,.61},{.5,.72,.5,.76}},
+  stop={{.17,.17,.83,.17,.83,.83,.17,.83,.17,.17}},
+  import={{.5,.05,.5,.68},{.23,.41,.5,.68,.77,.41},{.09,.67,.09,.92,.91,.92,.91,.67}},
+  export={{.5,.7,.5,.08},{.23,.35,.5,.08,.77,.35},{.09,.67,.09,.92,.91,.92,.91,.67}},
+}
+local function draw_icons_available()
+  return rawget(I,'GetWindowDrawList') and rawget(I,'DrawList_AddLine') and rawget(I,'GetItemRectMin') and rawget(I,'GetItemRectMax')
+end
+local function icon_color()
+  if rawget(I,'GetColor') and rawget(I,'Col_Text') then return I.GetColor(ctx,I.Col_Text) end
+  return themes[themeIndex].text
+end
+local function icon_button(label,kind,width,height)
+  local paths=icon_paths[kind]
+  if not paths or not draw_icons_available() then return I.Button(ctx,label,width,height) end
+  local prefix='     '
+  local text=prefix..label
+  local centered=rawget(I,'StyleVar_ButtonTextAlign')
+  if centered then I.PushStyleVar(ctx,centered,.5,.5) end
+  local clicked=I.Button(ctx,text..'###action_'..label,width,height)
+  if centered then I.PopStyleVar(ctx,1) end
+  local x,y=I.GetItemRectMin(ctx)
+  local right,bottom=I.GetItemRectMax(ctx)
+  local space=I.CalcTextSize(ctx,prefix)
+  local textWidth=I.CalcTextSize(ctx,text)
+  local size=math.min(I.GetTextLineHeight(ctx)*.83,space-2,bottom-y-4)
+  if size>0 and right-x>=size+8 then
+    local left=math.max(x+4,x+(right-x-textWidth)/2+(space-size)/2)
+    local top=y+(bottom-y-size)/2
+    local dl=I.GetWindowDrawList(ctx)
+    local color=icon_color()
+    for _,path in ipairs(paths) do
+      for i=1,#path-3,2 do
+        I.DrawList_AddLine(dl,left+path[i]*size,top+path[i+1]*size,left+path[i+2]*size,top+path[i+3]*size,color,1.4)
+      end
+    end
+  end
+  return clicked
+end
+local function primary_button(label,kind)
   local t=themes[themeIndex]
   local n=push_colors(ctx,{Button=t.action,ButtonHovered=t.active,ButtonActive=t.hover,Text=0xFFFFFFFF})
-  local clicked=I.Button(ctx,label,-1,36)
+  local clicked=icon_button(label,kind,-1,36)
   if n>0 then I.PopStyleColor(ctx,n) end
   return clicked
 end
@@ -551,8 +604,7 @@ end
 
 -- One font for select labels AND the select text itself, so both render at
 -- the same size: the base UI font size (labels are no longer enlarged).
--- Created lazily once; combos also use a tighter FramePadding than the
--- global (12,9) one, which exists mainly for the bigger titlebar buttons.
+-- Created lazily once; all labeled controls use the same font and padding.
 local selectLabelFont
 local function ensure_select_font()
   if not selectLabelFont then
@@ -564,12 +616,16 @@ local function ensure_select_font()
 end
 local function select_label(text)
   ensure_select_font()
+  local n=push_colors(ctx,{Text=themes[themeIndex].muted})
   if selectLabelFont and pcall(function() I.PushFont(ctx, selectLabelFont) end) then
-    I.Text(ctx, text)
+    if rawget(I,'AlignTextToFramePadding') then I.AlignTextToFramePadding(ctx) end
+    I.TextWrapped(ctx, text)
     pcall(function() I.PopFont(ctx) end)
   else
-    I.Text(ctx, text)
+    if rawget(I,'AlignTextToFramePadding') then I.AlignTextToFramePadding(ctx) end
+    I.TextWrapped(ctx, text)
   end
+  if n>0 then I.PopStyleColor(ctx,n) end
 end
 local function combo_font_push()
   if not selectLabelFont then return false end
@@ -579,20 +635,139 @@ local function combo_font_pop(pushed)
   if pushed then pcall(function() I.PopFont(ctx) end) end
 end
 local function combo_pad_push()
-  return pcall(function() I.PushStyleVar(ctx, I.StyleVar_FramePadding, 10, 4) end)
+  return pcall(function() I.PushStyleVar(ctx, I.StyleVar_FramePadding, 10, 5) end)
 end
 local function combo_pad_pop(pushed)
   if pushed then pcall(function() I.PopStyleVar(ctx, 1) end) end
 end
 
--- Label above the select: visible text first, then the combo with its inline
--- label hidden via the '##' id prefix (label text doubles as the unique id).
--- The combo text uses the same font as the label.
-local function combo(label, options, selected)
+local function full_width()
+  if rawget(I,'SetNextItemWidth') then I.SetNextItemWidth(ctx,-1) end
+end
+
+-- Responsive native tables. At narrow widths fall back to stacked fields;
+-- no fixed screen coordinates or custom hit-testing are needed.
+local function layout(id,maxColumns,minWidth,draw,weights)
+  local available=I.GetContentRegionAvail(ctx) or 0
+  local columns=math.max(1,math.min(maxColumns,#draw,math.floor(available/minWidth)))
+  if maxColumns==4 and columns==3 then columns=2 end
+  if columns==1 or not rawget(I,'BeginTable') then
+    for _,fn in ipairs(draw) do fn() end
+    return
+  end
+  if not I.BeginTable(ctx,'##'..id,columns,rawget(I,'TableFlags_SizingStretchSame') or 0) then return end
+  local ok,err=xpcall(function()
+    if weights and columns==#weights and rawget(I,'TableSetupColumn') then
+      for index,weight in ipairs(weights) do
+        I.TableSetupColumn(ctx,'##col'..index,rawget(I,'TableColumnFlags_WidthStretch') or 0,weight)
+      end
+    end
+    for _,fn in ipairs(draw) do I.TableNextColumn(ctx); fn() end
+  end,debug.traceback)
+  I.EndTable(ctx)
+  if not ok then error(err) end
+end
+
+local function labeled_slider(label,value,minimum,maximum)
+  select_label(label)
+  local pad,font=combo_pad_push(),combo_font_push()
+  full_width()
+  local edited,result=I.SliderInt(ctx,'##'..label,value,minimum,maximum)
+  combo_font_pop(font); combo_pad_pop(pad)
+  return edited,result
+end
+local function labeled_input(label,value)
+  select_label(label)
+  local pad,font=combo_pad_push(),combo_font_push()
+  full_width()
+  local edited,result=I.InputText(ctx,'##'..label,value)
+  combo_font_pop(font); combo_pad_pop(pad)
+  return edited,result
+end
+
+-- ReaImGui's native combo popups can appear detached from their fields on
+-- macOS multi-viewport windows. Position an ordinary popup explicitly using
+-- the rendered button's screen rectangle; this also works inside tables.
+local function anchored_select(id,options,selected)
+  local popup='##options_'..id
+  local preview=options[selected] or options[1] or ''
+  local vectorArrow=draw_icons_available()
+  if vectorArrow then
+    local limit=math.max(0,I.GetContentRegionAvail(ctx)-36)
+    if I.CalcTextSize(ctx,preview)>limit then
+      while #preview>0 and I.CalcTextSize(ctx,preview..'…')>limit do
+        local last=utf8.offset(preview,-1)
+        preview=last and preview:sub(1,last-1) or ''
+      end
+      preview=preview..'…'
+    end
+  else preview=preview..'  ▾' end
+  local leftAlign=false
+  if rawget(I,'StyleVar_ButtonTextAlign') then
+    I.PushStyleVar(ctx,I.StyleVar_ButtonTextAlign,0,0.5); leftAlign=true
+  end
+  local fieldHeight=rawget(I,'GetFrameHeight') and I.GetFrameHeight(ctx) or 0
+  local clicked=I.Button(ctx,preview..'###select_'..id,-1,fieldHeight)
+  if leftAlign then I.PopStyleVar(ctx,1) end
+  local x,y=I.GetItemRectMin(ctx)
+  local right,bottom=I.GetItemRectMax(ctx)
+  if vectorArrow and right-x>=22 then
+    local dl=I.GetWindowDrawList(ctx)
+    local cx,cy=right-13,(y+bottom)/2
+    local color=icon_color()
+    I.DrawList_AddLine(dl,cx-4,cy-2,cx,cy+2,color,1.5)
+    I.DrawList_AddLine(dl,cx,cy+2,cx+4,cy-2,color,1.5)
+  end
+  if clicked then I.OpenPopup(ctx,popup) end
+  if not I.IsPopupOpen(ctx,popup) then return selected end
+
+  local width=math.max(1,right-x)
+  for _,option in ipairs(options) do
+    width=math.max(width,I.CalcTextSize(ctx,option)+32)
+  end
+  local rowHeight=I.GetTextLineHeightWithSpacing(ctx)
+  local height=math.min(#options,8)*rowHeight+22
+  local popupY=bottom+2
+  local viewport=I.GetWindowViewport(ctx)
+  if viewport then
+    local vx,vy=I.Viewport_GetWorkPos(viewport)
+    local vw,vh=I.Viewport_GetWorkSize(viewport)
+    if vw>0 and vh>0 then
+      width=math.min(width,vw)
+      x=math.max(vx,math.min(x,vx+vw-width))
+      local below=math.max(0,vy+vh-bottom-2)
+      local above=math.max(0,y-vy-2)
+      if height>below and above>below then
+        height=math.min(height,above)
+        popupY=y-height-2
+      else
+        height=math.min(height,below)
+      end
+      height=math.max(1,height)
+    end
+  end
+  I.SetNextWindowPos(ctx,x,popupY,I.Cond_Always)
+  I.SetNextWindowSize(ctx,width,height,I.Cond_Always)
+  if I.BeginPopup(ctx,popup,rawget(I,'WindowFlags_NoMove') or 0) then
+    for index,option in ipairs(options) do
+      if I.Selectable(ctx,option,index==selected) then selected=index end
+    end
+    I.EndPopup(ctx)
+  end
+  return selected
+end
+
+local function combo(label, options, selected, nativeId)
   select_label(label)
   local pad = combo_pad_push()
   local font = combo_font_push()
-  if I.BeginCombo(ctx,'##'..label,options[selected]) then
+  full_width()
+  if rawget(I,'BeginPopup') and rawget(I,'GetItemRectMin') and rawget(I,'GetWindowViewport') then
+    selected=anchored_select(nativeId or label,options,selected)
+  elseif nativeId then
+    local ignored,index=I.Combo(ctx,'##'..nativeId,selected-1,table.concat(options,'\0')..'\0',#options)
+    selected=index+1
+  elseif I.BeginCombo(ctx,'##'..label,options[selected]) then
     for i,name in ipairs(options) do
       if I.Selectable(ctx,name,i==selected) then selected=i end
     end
@@ -651,14 +826,7 @@ end
 local function split_stems_controls()
   I.TextWrapped(ctx,T('hint_split_stems'))
   local sourceModes={T('split_source_item'),T('split_source_file')}
-  local sourceItems=table.concat(sourceModes,'\0')..'\0'
-  select_label(T('split_source'))
-  local pad1=combo_pad_push()
-  local font1=combo_font_push()
-  changed,split_source_mode=I.Combo(ctx,'##split_source',split_source_mode-1,sourceItems,#sourceModes)
-  combo_font_pop(font1)
-  combo_pad_pop(pad1)
-  split_source_mode=split_source_mode+1
+  split_source_mode=combo(T('split_source'),sourceModes,split_source_mode,'split_source')
   if split_source_mode==1 then
     -- Режим: выбранный элемент в REAPER
     I.TextWrapped(ctx,T('hint_split_source_item'))
@@ -675,47 +843,39 @@ local function split_stems_controls()
     end
   else
     -- Режим: аудиофайл через диалог
-    if I.Button(ctx,T('choose_audio_file')) then
+    if icon_button(T('choose_audio_file'),'folder') then
       local yes,p=r.GetUserFileNameForRead('',T('select_audio_file'),'')
       if yes and p~='' then selectedFiles={p} end
     end
     I.SameLine(ctx)
-    if I.Button(ctx,T('clear_files')) then selectedFiles={} end
+    if icon_button(T('clear_files'),'clear') then selectedFiles={} end
     for i,p in ipairs(selectedFiles) do I.TextWrapped(ctx,tostring(i)..'. '..p) end
   end
   I.Separator(ctx)
-  local models={}
-  for _,m in ipairs(split_models) do models[#models+1]=m end
-  select_label(T('split_model'))
-  local pad2=combo_pad_push()
-  local font2=combo_font_push()
-  changed,split_model=I.Combo(ctx,'##split_model',split_model-1,table.concat(models,'\0')..'\0',#models)
-  combo_font_pop(font2)
-  combo_pad_pop(pad2)
-  split_model=split_model+1
-  local six=split_models[split_model]=='htdemucs_6s'
-  local split_stems_keys={2,six and 6 or 4}
-  if split_stems~=2 then split_stems=split_stems_keys[2] end
-  local n_stems_opts={}
-  for _,n in ipairs(split_stems_keys) do n_stems_opts[#n_stems_opts+1]=tostring(n) end
-  local split_stems_pos=1
-  for i,v in ipairs(split_stems_keys) do
-    if v==split_stems then split_stems_pos=i; break end
-  end
-  select_label(T('split_stems'))
-  local pad3=combo_pad_push()
-  local font3=combo_font_push()
-  changed,split_stems_pos=I.Combo(ctx,'##split_stems',split_stems_pos-1,table.concat(n_stems_opts,'\0')..'\0',#n_stems_opts)
-  combo_font_pop(font3)
-  combo_pad_pop(pad3)
-  split_stems=split_stems_keys[split_stems_pos+1]
-  local max_segment=split_models[split_model]:match('^htdemucs') and 7 or 30
-  split_segment=math.min(split_segment,max_segment)
-  changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,max_segment)
+  layout('stem_options',3,175,{
+    function()
+      split_model=combo(T('split_model'),split_models,split_model,'split_model')
+    end,
+    function()
+      local six=split_models[split_model]=='htdemucs_6s'
+      local split_stems_keys={2,six and 6 or 4}
+      if split_stems~=2 then split_stems=split_stems_keys[2] end
+      local n_stems_opts={}
+      for _,n in ipairs(split_stems_keys) do n_stems_opts[#n_stems_opts+1]=tostring(n) end
+      local split_stems_pos=split_stems==2 and 1 or 2
+      split_stems_pos=combo(T('split_stems'),n_stems_opts,split_stems_pos,'split_stems')
+      split_stems=split_stems_keys[split_stems_pos]
+    end,
+    function()
+      local max_segment=split_models[split_model]:match('^htdemucs') and 7 or 30
+      split_segment=math.min(split_segment,max_segment)
+      changed,split_segment=labeled_slider(T('split_segment'),split_segment,1,max_segment)
+    end,
+  })
   I.TextWrapped(ctx,T('hint_split_segment'))
   if split_stems==2 then
     local two_opts={'vocals','drums','bass','other'}
-    if six then two_opts[#two_opts+1]='piano'; two_opts[#two_opts+1]='guitar' end
+    if split_models[split_model]=='htdemucs_6s' then two_opts[#two_opts+1]='piano'; two_opts[#two_opts+1]='guitar' end
     local two_labels={}
     for _,v in ipairs(two_opts) do two_labels[#two_labels+1]=v..' + no_'..v end
     local known=false
@@ -725,17 +885,12 @@ local function split_stems_controls()
     for i,v in ipairs(two_opts) do
       if v==split_two_stems then two_pos=i; break end
     end
-    select_label(T('split_two_stems'))
-    local pad4=combo_pad_push()
-    local font4=combo_font_push()
-    changed,two_pos=I.Combo(ctx,'##split_two_stems',two_pos-1,table.concat(two_labels,'\0')..'\0',#two_opts)
-    combo_font_pop(font4)
-    combo_pad_pop(pad4)
-    split_two_stems=two_opts[two_pos+1]
+    two_pos=combo(T('split_two_stems'),two_labels,two_pos,'split_two_stems')
+    split_two_stems=two_opts[two_pos]
   end
   changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
   I.Separator(ctx)
-  if primary_button(T('split_workflow')) then
+  if primary_button(T('split_workflow'),'split') then
     local ok,err=pcall(function()
       local inputs={model=split_models[split_model],n_stems=tostring(split_stems),
         segment=tostring(split_segment),two_stems=split_two_stems}
@@ -754,31 +909,34 @@ end
 
 local function transcribe_controls()
   local is_split=workflow==4
-  local use_items=false
+  local options={}
   if is_split then
-    local source_modes={T('split_source_item'),T('split_source_file')}
-    mix_midi_source_mode=combo(T('split_source'),source_modes,mix_midi_source_mode)
-    use_items=mix_midi_source_mode==1
+    options[#options+1]=function()
+      local source_modes={T('split_source_item'),T('split_source_file')}
+      mix_midi_source_mode=combo(T('split_source'),source_modes,mix_midi_source_mode)
+    end
   end
-  local tasks=option_labels(taskLabelKeys)
-  task=combo(T('transcription_task'),tasks,task)
-  changed,engine_flag=I.Checkbox(ctx,T('transcription_engine'),engine==2)
-  if changed then engine = engine_flag and 2 or 1 end
-  local engines=option_labels(engineLabelKeys)
-  engine=combo(T('transcription_engine'),engines,engine)
+  options[#options+1]=function() task=combo(T('transcription_task'),option_labels(taskLabelKeys),task) end
+  options[#options+1]=function() engine=combo(T('transcription_engine'),option_labels(engineLabelKeys),engine) end
+  options[#options+1]=function() changed,budget=labeled_slider(T('ram_budget'),budget,6,12) end
+  layout('transcribe_options',is_split and 4 or 3,175,options)
+  local use_items=is_split and mix_midi_source_mode==1
   if engine==2 then
     I.TextWrapped(ctx,T('hint_transcription_engine'))
-    changed,bp_onset=I.SliderInt(ctx,T('bp_onset_threshold'),math.floor(bp_onset*100),0,100); bp_onset=bp_onset/100
-    changed,bp_frame=I.SliderInt(ctx,T('bp_frame_threshold'),math.floor(bp_frame*100),0,100); bp_frame=bp_frame/100
-    changed,bp_minlen=I.SliderInt(ctx,T('bp_min_note_length'),bp_minlen,50,500)
-    changed,bp_minf=I.InputText(ctx,T('bp_min_freq'),bp_minf)
-    changed,bp_maxf=I.InputText(ctx,T('bp_max_freq'),bp_maxf)
+    layout('pitch_thresholds',3,175,{
+      function() changed,bp_onset=labeled_slider(T('bp_onset_threshold'),math.floor(bp_onset*100),0,100); bp_onset=bp_onset/100 end,
+      function() changed,bp_frame=labeled_slider(T('bp_frame_threshold'),math.floor(bp_frame*100),0,100); bp_frame=bp_frame/100 end,
+      function() changed,bp_minlen=labeled_slider(T('bp_min_note_length'),bp_minlen,50,500) end,
+    })
+    layout('pitch_limits',3,175,{
+      function() changed,bp_minf=labeled_input(T('bp_min_freq'),bp_minf) end,
+      function() changed,bp_maxf=labeled_input(T('bp_max_freq'),bp_maxf) end,
+      function() changed,bp_tempo=labeled_slider(T('bp_midi_tempo'),bp_tempo,60,200) end,
+    })
     changed,bp_melodia=I.Checkbox(ctx,T('bp_melodia'),bp_melodia)
     changed,bp_pitchbends=I.Checkbox(ctx,T('bp_pitch_bends'),bp_pitchbends)
     changed,bp_multiplepb=I.Checkbox(ctx,T('bp_multiple_pb'),bp_multiplepb)
-    changed,bp_tempo=I.SliderInt(ctx,T('bp_midi_tempo'),bp_tempo,60,200)
   end
-  changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
   I.TextWrapped(ctx,T('hint_transcribe_offline'))
   if use_items then
     I.TextWrapped(ctx,T('hint_transcribe_items'))
@@ -786,7 +944,7 @@ local function transcribe_controls()
     I.Text(ctx,T('selected_audio_items',{count=r.CountSelectedMediaItems(0)}))
   else
     local multiple_files=workflow==3
-    if I.Button(ctx,T(multiple_files and 'add_audio_file' or 'choose_audio_file')) then
+    if icon_button(T(multiple_files and 'add_audio_file' or 'choose_audio_file'),multiple_files and 'add' or 'folder') then
       local yes,path=r.GetUserFileNameForRead('',T('select_audio_file'),'')
       if yes and path~='' then
         if not multiple_files then selectedFiles={path}
@@ -794,12 +952,12 @@ local function transcribe_controls()
       end
     end
     I.SameLine(ctx)
-    if I.Button(ctx,T('clear_files')) then selectedFiles={} end
+    if icon_button(T('clear_files'),'clear') then selectedFiles={} end
     for i,path in ipairs(selectedFiles) do I.TextWrapped(ctx,tostring(i)..'. '..path) end
   end
   if is_split then I.TextWrapped(ctx,T('hint_transcribe_split')) end
   changed,auto=I.Checkbox(ctx,T('auto_import_midi'),auto)
-  if primary_button(T('transcribe_to_midi')) then
+  if primary_button(T('transcribe_to_midi'),'midi') then
     local ok,inputs=pcall(function()
       if use_items then return selected_sources(true) end
       local lines={}
@@ -835,98 +993,144 @@ local function bigTitle(text, size)
     end)
   end
   if headerFont and pcall(function() I.PushFont(ctx, headerFont) end) then
-    pcall(function() I.Text(ctx, text) end)
+    pcall(function() I.TextWrapped(ctx, text) end)
     pcall(function() I.PopFont(ctx) end)
     return
   end
-  I.Text(ctx, text)
+  I.TextWrapped(ctx, text)
 end
 
 local function controls()
-  bigTitle('YuE2 STUDIO / MLX LOCAL  v0.3', 24)
-  I.Dummy(ctx, 0, 4)
-  I.TextWrapped(ctx, T('subtitle'))
-  local newLanguage=combo(T('language'),languageNames,languageIndex)
-  if newLanguage~=languageIndex then
-    languageIndex=newLanguage
-    lang=loc.languages[languageIndex].code
-    r.SetExtState('YuE2 REAPER MLX', 'language', lang, true)
-    if active and folder then put(folder..'/lang.txt',lang) end
+  local function header_title()
+    bigTitle('YuE2 STUDIO / MLX LOCAL  v0.3',22)
+    I.TextWrapped(ctx,T('subtitle'))
   end
-  themeIndex=combo(T('theme'),themeNames,themeIndex)
-  save_setting('theme',themeIndex)
+  local function choose_language()
+    local newLanguage=combo(T('language'),languageNames,languageIndex)
+    if newLanguage~=languageIndex then
+      languageIndex=newLanguage
+      lang=loc.languages[languageIndex].code
+      r.SetExtState('YuE2 REAPER MLX', 'language', lang, true)
+      if active and folder then put(folder..'/lang.txt',lang) end
+    end
+  end
+  local function choose_theme()
+    themeIndex=combo(T('theme'),themeNames,themeIndex)
+    save_setting('theme',themeIndex)
+  end
+  if (I.GetContentRegionAvail(ctx) or 0)>=740 then
+    layout('header',3,240,{header_title,choose_language,choose_theme},{2,1,1})
+  else
+    header_title()
+    layout('header_preferences',2,135,{choose_language,choose_theme})
+  end
   I.Separator(ctx)
-  if not active then
-    if I.Button(ctx,T('check_start_studio')) then launch('check') end
+  local toolbarWidth=I.GetContentRegionAvail(ctx) or 0
+  local toolbarUsed=0
+  local function toolbar_button(label,kind,action)
+    local display=draw_icons_available() and '     '..label or label
+    local measured=(rawget(I,'CalcTextSize') and I.CalcTextSize(ctx,display)) or #display*8
+    local width=measured+22
+    if toolbarUsed>0 and toolbarUsed+8+width<=toolbarWidth then
+      I.SameLine(ctx); toolbarUsed=toolbarUsed+8+width
+    else toolbarUsed=width end
+    if icon_button(label,kind) then action() end
   end
-  if not active then I.SameLine(ctx) end
-  if I.Button(ctx,T('open_studio_browser')) then os.execute('/usr/bin/open http://127.0.0.1:8765/ &') end
-  I.SameLine(ctx)
-  if I.Button(ctx,T('open_tracks_folder')) then
+  if not active then
+    toolbar_button(T('check_start_studio'),'power',function() launch('check') end)
+  end
+  toolbar_button(T('open_studio_browser'),'globe',function() os.execute('/usr/bin/open http://127.0.0.1:8765/ &') end)
+  toolbar_button(T('open_tracks_folder'),'folder',function()
     r.RecursiveCreateDirectory(media, 0)
     os.execute('/usr/bin/open ' .. quote(media) .. ' &')
-  end
+  end)
   if folder then
-    I.SameLine(ctx)
-    if I.Button(ctx,T('open_request_logs')) then os.execute('/usr/bin/open ' .. quote(folder) .. ' &') end
+    toolbar_button(T('open_request_logs'),'file',function() os.execute('/usr/bin/open ' .. quote(folder) .. ' &') end)
   end
   I.Separator(ctx)
   local disabled = active
   if disabled then I.BeginDisabled(ctx) end
   local workflows=option_labels(workflowLabelKeys)
-  local wf=combo(T('workflow'),workflows,workflow)
-  if wf~=workflow then
-    workflow=wf; selectedFiles={}
-    if workflow~=1 then promptField:release() end
+  local function choose_workflow()
+    local wf=combo(T('workflow'),workflows,workflow)
+    if wf~=workflow then
+      workflow=wf; selectedFiles={}
+      if workflow~=1 then promptField:release() end
+    end
+  end
+  local function choose_output()
+    if workflow==1 then output=combo(T('output_mode'),option_labels(outputLabelKeys),output) end
+  end
+  local function choose_category()
+    if workflow~=1 then return end
+    local groups={}
+    for i,g in ipairs(categories) do groups[i]=g.name end
+    local newcat=combo(T('genre_family'),groups,category)
+    if newcat~=category then
+      category=newcat; presets=categories[category].items; genre=1
+      style=presets[genre].style; bpm=presets[genre].bpm
+    end
+  end
+  local function choose_genre()
+    if workflow~=1 then return end
+    local names={}
+    for i,p in ipairs(presets) do names[i]=p.name end
+    local newgenre=combo(T('genre_preset'),names,genre)
+    if newgenre~=genre then genre=newgenre; style=presets[genre].style; bpm=presets[genre].bpm end
+  end
+  if workflow==1 then
+    layout('create_selectors',4,178,{choose_workflow,choose_output,choose_category,choose_genre})
+  else
+    choose_workflow()
+    if workflow==1 then layout('create_selectors',3,178,{choose_output,choose_category,choose_genre}) end
   end
   if workflow==5 then
     split_stems_controls()
   elseif workflow~=1 then
     transcribe_controls()
   else
-  local outputs=option_labels(outputLabelKeys)
-  output=combo(T('output_mode'),outputs,output)
   if output==1 then I.TextWrapped(ctx,T('hint_midi_only')) end
   if output~=2 then I.TextWrapped(ctx,T('hint_midi_import')) end
-  local groups={}
-  for i,g in ipairs(categories) do groups[i]=g.name end
-  local newcat=combo(T('genre_family'),groups,category)
-  if newcat~=category then
-    category=newcat; presets=categories[category].items; genre=1
-    style=presets[genre].style; bpm=presets[genre].bpm
-  end
-  local names={}
-  for i,p in ipairs(presets) do names[i]=p.name end
-  local newgenre=combo(T('genre_preset'),names,genre)
-  if newgenre~=genre then genre=newgenre; style=presets[genre].style; bpm=presets[genre].bpm end
-  I.SameLine(ctx)
-  if I.Button(ctx,T('reset_preset')) then style=presets[genre].style; bpm=presets[genre].bpm end
-  changed,title=I.InputText(ctx,T('title'),title)
-  I.Text(ctx,T('style_prompt'))
-  changed,style=promptField:draw(style)
-  changed,bpm=I.SliderInt(ctx,T('bpm_hint'),bpm,40,240)
-  changed,duration=I.SliderInt(ctx,T('seconds_hint'),duration,15,240)
-  I.TextWrapped(ctx,T('hint_bpm_duration'))
-  changed,instrumental=I.Checkbox(ctx,T('instrumental_request'),instrumental)
-  if changed and instrumental then lyrics='[Intro]\n[Interlude]\n[Solo]\n[Outro]' end
-  if changed and not instrumental then lyrics='[Verse]\n\n[Chorus]\n' end
-  I.Text(ctx,T('lyrics_sections'))
-  changed,lyrics=I.InputTextMultiline(ctx,'##lyrics',lyrics,-1,100)
-  changed,lyrics=sectionTags.draw(I,ctx,lyrics)
-  local qualities=option_labels(qualityLabelKeys)
-  quality=combo(T('generation'),qualities,quality)
-  if output~=2 and cot==3 then cot=1 end
-  local cots=option_labels(cotLabelKeys)
-  local cotOptions=output==2 and cots or {cots[1],cots[2]}
-  cot=combo(T('abc_planning'),cotOptions,cot)
-  changed,seed=I.InputText(ctx,T('seed'),seed)
+  if icon_button(T('reset_preset'),'reset') then style=presets[genre].style; bpm=presets[genre].bpm end
   I.Separator(ctx)
-  local lows=option_labels(lowLabelKeys)
-  low=combo(T('low_memory_global'),lows,low)
-  changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
+  changed,title=labeled_input(T('title'),title)
+  layout('create_content',2,315,{
+    function()
+      select_label(T('style_prompt'))
+      changed,style=promptField:draw(style,122)
+      changed,bpm=labeled_slider(T('bpm_hint'),bpm,40,240)
+      changed,duration=labeled_slider(T('seconds_hint'),duration,15,240)
+      I.TextWrapped(ctx,T('hint_bpm_duration'))
+      changed,instrumental=I.Checkbox(ctx,T('instrumental_request'),instrumental)
+      if changed and instrumental then lyrics='[Intro]\n[Interlude]\n[Solo]\n[Outro]' end
+      if changed and not instrumental then lyrics='[Verse]\n\n[Chorus]\n' end
+    end,
+    function()
+      select_label(T('lyrics_sections'))
+      changed,lyrics=I.InputTextMultiline(ctx,'##lyrics',lyrics,-1,185)
+      changed,lyrics=sectionTags.draw(I,ctx,lyrics)
+    end,
+  })
+  I.Separator(ctx)
+  layout('create_generation',3,175,{
+    function() quality=combo(T('generation'),option_labels(qualityLabelKeys),quality) end,
+    function()
+      if output~=2 and cot==3 then cot=1 end
+      local cots=option_labels(cotLabelKeys)
+      local cotOptions=output==2 and cots or {cots[1],cots[2]}
+      cot=combo(T('abc_planning'),cotOptions,cot)
+    end,
+    function() changed,seed=labeled_input(T('seed'),seed) end,
+  })
+  I.Separator(ctx)
+  layout('create_memory',2,280,{
+    function() low=combo(T('low_memory_global'),option_labels(lowLabelKeys),low) end,
+    function() changed,budget=labeled_slider(T('ram_budget'),budget,6,12) end,
+  })
+  I.Separator(ctx)
   I.TextWrapped(ctx,T('hint_recommended'))
   changed,auto=I.Checkbox(ctx,T('auto_import_cursor'),auto)
-  if primary_button(T('generate')) then
+  if primary_button(T('generate'),'wave') then
     if style:match('^%s*$') or lyrics:match('^%s*$') then message=local_message('err_empty_style_lyrics')
     else
       local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ') .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds'
@@ -970,42 +1174,45 @@ local function controls()
   I.Separator(ctx)
   I.Text(ctx,T('status_line',{state=loc.state_label(lang,state)}))
   I.SameLine(ctx)
-  if I.Button(ctx,T('copy_status')) then I.SetClipboardText(ctx, T('status_line',{state=loc.state_label(lang,state)})) end
+  if icon_button(T('copy_status'),'copy') then I.SetClipboardText(ctx, T('status_line',{state=loc.state_label(lang,state)})) end
   local msg=message_text()
   if msg~='' then
     I.TextWrapped(ctx,msg)
-    I.SameLine(ctx)
-    if I.Button(ctx,T('copy_error')) then I.SetClipboardText(ctx, msg) end
+    if icon_button(T('copy_error'),'copy') then I.SetClipboardText(ctx, msg) end
   else
     I.TextWrapped(ctx,msg)
   end
   if job~='' then I.TextWrapped(ctx,T('job_line',{job=job})) end
   if fraction>=0 then I.ProgressBar(ctx,fraction,-1,0,T('stage_percent',{percent=string.format('%.0f',fraction*100)})) end
   if active then
-    if I.Button(ctx,T('cancel_job')) then put(folder..'/cancel','1'); message=local_message('cancellation_requested') end
+    if icon_button(T('cancel_job'),'stop') then put(folder..'/cancel','1'); message=local_message('cancellation_requested') end
     I.TextWrapped(ctx,T('hint_keep_open'))
   else
     if audio or midi or manifest or stems then
       if audio then I.TextWrapped(ctx, T('flac_ready',{seconds=seconds})) end
       if manifest then I.TextWrapped(ctx, T('midi_ready',{tracks=midiTracks})) end
       if stems then I.TextWrapped(ctx, T('split_done',{stems=stems})) end
-      if (audio or manifest) and I.Button(ctx,T(imported and 'import_another_copy' or 'import_here_now')) then
+      if (audio or manifest) and icon_button(T(imported and 'import_another_copy' or 'import_here_now'),'import') then
         local p=r.EnumProjects(-1,''); do_import(p,r.GetCursorPositionEx(p))
       end
-      if stems and I.Button(ctx,T('import_stems_here')) then
+      if stems and icon_button(T('import_stems_here'),'import') then
         local p=r.EnumProjects(-1,''); do_import_stems(p,r.GetCursorPositionEx(p))
       end
       I.SameLine(ctx)
-      if I.Button(ctx,T('show_export')) then
+      if icon_button(T('show_export'),'folder') then
         if exportDir then os.execute('/usr/bin/open ' .. quote(exportDir) .. ' &')
         elseif stemsDir then os.execute('/usr/bin/open ' .. quote(stemsDir) .. ' &')
         elseif midi or audio then os.execute('/usr/bin/open -R ' .. quote(midi or audio) .. ' &') end
       end
-      if abc and I.Button(ctx,T('show_abc_file')) then os.execute('/usr/bin/open -R ' .. quote(abc) .. ' &') end
+      if abc and icon_button(T('show_abc_file'),'file') then os.execute('/usr/bin/open -R ' .. quote(abc) .. ' &') end
     end
     if workflow==1 then
-      changed,recovery=I.InputText(ctx,T('recover_job_id'),recovery)
-      if I.Button(ctx,T('recover_monitor_job')) then launch('recover',{job=recovery,output=outputKeys[output]}) end
+      I.Separator(ctx)
+      I.TextWrapped(ctx,T('recover_job_id'))
+      layout('recover_row',2,295,{
+        function() full_width(); changed,recovery=I.InputText(ctx,'##recovery',recovery) end,
+        function() if icon_button(T('recover_monitor_job'),'reset',-1) then launch('recover',{job=recovery,output=outputKeys[output]}) end end,
+      },{1.65,1})
     end
   end
 end
@@ -1028,11 +1235,7 @@ local function loop()
       I.SetNextWindowSize(ctx,windowWidth,windowHeight,restoreNext and I.Cond_Always or I.Cond_FirstUseEver)
       restoreNext=false; first=false
     end
-    -- Bigger titlebar buttons: taller frame padding grows the whole title bar,
-    -- which is how ImGui sizes its close/collapse buttons (no per-button API).
-    -- Rounded corners: WindowRounding for the window itself, FrameRounding for
-    -- framed widgets (InputText, Combo/select, Button, SliderInt...),
-    -- ChildRounding/PopupRounding for child windows and combo popups.
+    -- Compact native controls, subtle borders and rounded corners.
     -- PushStyleVar is called once per frame outside Begin/End; each push is
     -- pcall-guarded and counted so PopStyleVar pops exactly what was pushed.
     local styleVarsPushed = 0

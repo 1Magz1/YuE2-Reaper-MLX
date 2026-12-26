@@ -37,4 +37,15 @@ local clicked,unchanged=tags.draw({
 },{},'keep')
 same(clicked,false,'no click flag');same(unchanged,'keep','no click text')
 same(type(text),'string','text stays string')
-print('Section tags: 29 checks PASS')
+local narrowButtons,narrowSameLines=0,0
+tags.draw({
+  StyleVar_FrameRounding='StyleVar_FrameRounding',
+  PushStyleVar=function() end,PopStyleVar=function() end,
+  GetContentRegionAvail=function() return 125 end,
+  CalcTextSize=function(_,label) return #label*8 end,
+  SameLine=function() narrowSameLines=narrowSameLines+1 end,
+  Button=function() narrowButtons=narrowButtons+1; return false end,
+},{},'')
+same(narrowButtons,#expected,'all tags rendered in a narrow column')
+same(narrowSameLines,0,'tags wrap in a narrow column')
+print('Section tags: 31 checks PASS')

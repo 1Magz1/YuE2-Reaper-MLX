@@ -18,6 +18,7 @@ local L={
     initial_message='Check / start Studio to begin.',
 
     language='Language',
+    theme='Theme',
     subtitle='Apple Silicon | M1 16 GB profile | localhost:8765',
     check_start_studio='Check / start Studio',
     open_studio_browser='Open Studio in browser',
@@ -196,6 +197,7 @@ local L={
     initial_message='Нажмите «Проверить / запустить Studio», чтобы начать.',
 
     language='Язык',
+    theme='Тема',
     subtitle='Apple Silicon | профиль M1 16 ГБ | localhost:8765',
     check_start_studio='Проверить / запустить Studio',
     open_studio_browser='Открыть Studio в браузере',
