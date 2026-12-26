@@ -43,7 +43,7 @@ with (root / "bridge.lock").open("a") as lock:
                     "print('Basic Pitch import and model path OK')"], check=True)
     backup = root / "backups" / ("basic-pitch-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     backup.mkdir(parents=True)
-    for name in ("basic_pitch_transcribe.py", "localization.py"):
+    for name in ("process_control.py", "basic_pitch_transcribe.py", "localization.py"):
         target = root / name
         if target.exists():
             shutil.copy2(target, backup / name)

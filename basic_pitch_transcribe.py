@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import localization
+from process_control import check_cancel, run_child
 
 def basic_pitch_python():
     """The installer places the environment next to this installed module."""
@@ -44,14 +45,15 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
                                 min_note_length_ms=127.7, min_freq=None,
                                 max_freq=None, melodia_trick=True,
                                 include_pitch_bends=True, multiple_pitch_bends=False,
-                                midi_tempo=120.0):
+                                midi_tempo=120.0, *, request_folder=None):
     """Run Basic Pitch inference on audio_path, writing a .mid into output_dir.
 
     Returns the Path to the produced MIDI file, or raises RuntimeError.
     """
-    python = basic_pitch_python()
-
     output_dir = Path(output_dir)
+    folder = Path(request_folder) if request_folder is not None else output_dir
+    check_cancel(folder)
+    python = basic_pitch_python()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     script = (
@@ -101,16 +103,7 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
             str(max_freq if max_freq is not None else "None"),
         ]
         log_path = output_dir / "basic_pitch.log"
-        with log_path.open("w") as log:
-            p = subprocess.run(args, capture_output=False, stdout=log, stderr=log,
-                               env=env, timeout=3600)
-        if p.returncode != 0:
-            detail = ""
-            try:
-                detail = log_path.read_text(encoding="utf-8", errors="replace")[-500:]
-            except OSError:
-                pass
-            raise RuntimeError(localization.t("process_failed_detail", code=p.returncode, detail=detail))
+        run_child(args, folder, env, log_path, timeout=3600)
     finally:
         try:
             os.unlink(script_path)

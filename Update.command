@@ -21,7 +21,7 @@ with (root/"bridge.lock").open("a") as lock:
     target.mkdir(parents=True,exist_ok=True)
     backup=root/"backups"/datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup.mkdir(parents=True)
-    for name,dst in (("bridge.py",root),("localization.py",root),("localization.lua",root),("midi_export.py",root),("presets.lua",root),("prompt_wrap.lua",root),("section_tags.lua",root),("stem_separation.py",root),("basic_pitch_transcribe.py",root),("transcription.py",root),("transcribe_runner.py",root),("YuE2 REAPER.lua",target)):
+    for name,dst in (("process_control.py",root),("bridge.py",root),("localization.py",root),("localization.lua",root),("midi_export.py",root),("presets.lua",root),("prompt_wrap.lua",root),("section_tags.lua",root),("stem_separation.py",root),("basic_pitch_transcribe.py",root),("transcription.py",root),("transcribe_runner.py",root),("YuE2 REAPER.lua",target)):
         old=dst/name
         if old.exists(): shutil.copy2(old,backup/name)
         tmp=dst/(name+".new")

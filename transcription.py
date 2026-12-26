@@ -17,6 +17,7 @@ import uuid
 import localization
 import midi_export
 import basic_pitch_transcribe
+from process_control import Cancelled, check_cancel, run_child
 
 RUNNER_NAME="transcribe_runner.py"
 
@@ -113,48 +114,9 @@ def stop_idle_studio(bridge):
     if not wait_for_gpu(30):
         raise RuntimeError(localization.t("other_gpu_process"))
 
-class Cancelled(Exception): pass
-
-ERROR_LINE=re.compile(r"^[A-Za-z_][\w.]*(Error|Exception):")
-
-def last_log_line(logpath):
-    try: text=logpath.read_text(encoding="utf-8",errors="replace")
-    except OSError: return ""
-    lines=[line.strip() for line in text.splitlines() if line.strip()]
-    for line in reversed(lines):
-        if ERROR_LINE.match(line): return line[:300]
-    for line in reversed(lines):
-        if line.startswith("{") and line.endswith("}"): continue
-        return line[:300]
-    return ""
-
 def transient_failure(detail):
     return any(text in detail for text in (
         "owns the GPU","memory pressure","available system memory","new swapping"))
-
-def run_child(cmd, folder, env, logpath, cwd=None, timeout=3600):
-    if (folder/"cancel").exists(): raise Cancelled()
-    with logpath.open("ab") as log:
-        p=subprocess.Popen([str(s) for s in cmd],cwd=cwd,env=env,
-                           stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)
-        start=time.monotonic()
-        while p.poll() is None:
-            if (folder/"cancel").exists() or time.monotonic()-start>timeout:
-                try: os.killpg(p.pid,signal.SIGTERM)
-                except ProcessLookupError: pass
-                try: p.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    try: os.killpg(p.pid,signal.SIGKILL)
-                    except ProcessLookupError: pass
-                    p.wait()
-                if (folder/"cancel").exists(): raise Cancelled()
-                raise RuntimeError(localization.t("transcribe_timeout"))
-            time.sleep(.4)
-        if p.returncode:
-            detail=last_log_line(logpath)
-            if detail:
-                raise RuntimeError(localization.t("process_failed_detail", code=p.returncode, detail=detail))
-            raise RuntimeError(localization.t("process_failed_log", code=p.returncode, log=logpath.name))
 
 def find_tool(name,env):
     path=shutil.which(name,path=env["PATH"])
@@ -312,6 +274,7 @@ def _transcribe_basic_pitch(clip, name, length, anchor, output, idx, total, fold
         include_pitch_bends=params["include_pitch_bends"],
         multiple_pitch_bends=params["multiple_pitch_bends"],
         midi_tempo=params["midi_tempo"],
+        request_folder=folder,
     )
     recognized = timed_rows(midi_path, name, anchor, length)
     if not recognized:
@@ -321,6 +284,7 @@ def _transcribe_basic_pitch(clip, name, length, anchor, output, idx, total, fold
 
 def run(folder,bridge):
     localization.use_folder(folder)
+    check_cancel(folder)
     task=(folder/"task.txt").read_text().strip()
     if task not in ("full","melody-full","melody-vocal"): raise ValueError(localization.t("invalid_transcription_task"))
     budget=float((folder/"budget.txt").read_text().strip())
@@ -339,7 +303,9 @@ def run(folder,bridge):
     if engine==ENGINE_SHEETSAGE2:
         exe,helptext=check_cli(bridge.STUDIO,env,folder)
         (folder/"cli-help.txt").write_text(helptext,encoding="utf-8")
+    check_cancel(folder)
     stop_idle_studio(bridge)
+    check_cancel(folder)
     run_id=uuid.uuid4().hex
     output=bridge.MEDIA/f"Transcription_{run_id}"
     output.mkdir(parents=True,exist_ok=False)
@@ -403,10 +369,12 @@ def run(folder,bridge):
             except Cancelled: raise
             except Exception as e:
                 warnings.append(f"{name}: {e}")
+        check_cancel(folder)
         if not rows:
             raise RuntimeError(localization.t("no_tracks_summary", warnings="; ".join(warnings), output=output))
         manifest=output/"combined.notes.tsv"
         write_manifest(manifest,rows)
+        check_cancel(folder)
         bridge.write_state(folder,"done",(localization.t("transcription_ready") if not warnings else "; ".join(warnings)),
                            notes=manifest,tracks=len(rows),export_dir=output)
     except Cancelled:

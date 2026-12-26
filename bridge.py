@@ -14,6 +14,7 @@ import queue
 import localization
 import midi_export
 import stem_separation
+from process_control import Cancelled, check_cancel
 import urllib.error
 import urllib.request
 
@@ -171,12 +172,18 @@ def output_mode(folder):
 
 def run(folder, action):
     localization.use_folder(folder)
-    if action == "transcribe":
-        import transcription
-        transcription.run(folder,sys.modules[__name__])
-        return
-    if action == "split_stems":
-        _run_split_stems(folder, sys.modules[__name__])
+    if action in ("transcribe", "split_stems"):
+        try:
+            check_cancel(folder)
+            if action == "transcribe":
+                import transcription
+                transcription.run(folder,sys.modules[__name__])
+            else:
+                _run_split_stems(folder, sys.modules[__name__])
+        except Cancelled:
+            localization.use_folder(folder)
+            write_state(folder, "cancelled", localization.t(
+                "transcription_cancelled" if action == "transcribe" else "split_cancelled"))
         return
     status = ensure_server(folder)
     if action == "check":
@@ -346,8 +353,14 @@ def _run_split_stems(folder, bridge):
     sep_bin = str(ROOT / "separation" / "bin")
     env["PATH"] = sep_bin + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
     output = bridge.MEDIA / f"Stems_{Path(source_path).stem}"
-    stems = stem_separation.separate_mix(
-        source_path, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
+    try:
+        stems = stem_separation.separate_mix(
+            source_path, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
+        check_cancel(folder)
+    except Cancelled:
+        localization.use_folder(folder)
+        bridge.write_state(folder, "cancelled", localization.t("split_cancelled"), export_dir=str(output))
+        return
     names = stem_separation.stem_names(model_id, n_stems)
     written = "; ".join(f"{n}={stems[n]}" for n in names if n in stems)
     bridge.write_state(folder, "done", localization.t("split_done", stems=written),

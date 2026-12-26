@@ -131,6 +131,7 @@ _MESSAGES = {
         "no_tracks_summary": "No note tracks recognized. {warnings} | Files: {output}",
         "transcription_ready": "Transcription ready",
         "transcription_cancelled": "Transcription cancelled; partial artifacts retained",
+        "split_cancelled": "Stem separation cancelled; partial artifacts retained",
 
         # Stem separation
         "split_no_source": "No source audio file specified for stem separation",
@@ -280,6 +281,7 @@ _MESSAGES = {
         "no_tracks_summary": "Не распознано ни одной дорожки с нотами. {warnings} | Файлы: {output}",
         "transcription_ready": "Транскрибация готова",
         "transcription_cancelled": "Транскрибация отменена; частичные артефакты сохранены",
+        "split_cancelled": "Разделение на стемы отменено; частичные файлы сохранены",
 
         # Stem separation
         "split_no_source": "Не указан исходный аудиофайл для разделения на стерны",

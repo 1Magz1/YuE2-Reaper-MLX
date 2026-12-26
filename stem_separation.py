@@ -7,12 +7,11 @@ REAPER as individual audio tracks.
 """
 from __future__ import annotations
 
-import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import localization
+from process_control import check_cancel, run_child
 
 # Demucs model presets: (model name, default stems, description key)
 MODELS = {
@@ -63,6 +62,7 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
     """
     input_path = Path(input_path)
     output_dir = Path(output_dir)
+    check_cancel(folder)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     demucs = find_demucs(env)
@@ -79,12 +79,8 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
     args += [str(input_path)]
 
     log_path = folder / "separation.log"
-    with log_path.open("ab") as log:
-        p = subprocess.run(args, cwd=str(output_dir), env=env,
-                           stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    if p.returncode != 0:
-        detail = last_log_line(log_path)
-        raise RuntimeError(localization.t("process_failed_detail", code=p.returncode, detail=detail or "demucs failed"))
+    # Standalone separation historically has no fixed execution timeout.
+    run_child(args, folder, env, log_path, cwd=str(output_dir), timeout=None)
 
     stem_dir = output_dir / model_id / input_path.stem
     if not stem_dir.is_dir():
@@ -103,16 +99,5 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
             result[name] = wav
     if not result:
         raise RuntimeError(localization.t("no_stems_produced"))
+    check_cancel(folder)
     return result
-
-
-def last_log_line(logpath):
-    try:
-        text = logpath.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    for line in reversed(lines):
-        if line and not line.startswith("{"):
-            return line[:300]
-    return ""
