@@ -136,6 +136,7 @@ _MESSAGES = {
         # Stem separation
         "split_no_source": "No source audio file specified for stem separation",
         "invalid_split_model": "Unsupported separation model",
+        "invalid_split_target": "This stem is not available in the selected separation model",
         "split_done": "Mix separated into stems: {stems}",
 
         # MIDI conversion / import
@@ -286,6 +287,7 @@ _MESSAGES = {
         # Stem separation
         "split_no_source": "Не указан исходный аудиофайл для разделения на стерны",
         "invalid_split_model": "Неподдерживаемая модель разделения",
+        "invalid_split_target": "Этот стем недоступен в выбранной модели разделения",
         "split_done": "Микс разделён на стерны: {stems}",
 
         # MIDI conversion / import

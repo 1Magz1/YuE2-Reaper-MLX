@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import threading
 import queue
@@ -326,6 +327,16 @@ def run(folder, action):
             write_state(folder,"reconnecting",str(e),job=job_id)
             time.sleep(3)
 
+def new_stem_output(media, source_path):
+    """Reserve a fresh export directory, never reusing an earlier run."""
+    media = Path(media)
+    media.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[\x00-\x1f\x7f]", "_", Path(source_path).stem).strip()
+    # Leave room for the prefix and unique suffix even for long UTF-8 names.
+    name = name.encode("utf-8")[:120].decode("utf-8", "ignore") or "audio"
+    return Path(tempfile.mkdtemp(prefix=f"Stems_{name}_", dir=media))
+
+
 def _run_split_stems(folder, bridge):
     """Separate a mix into stems and write results to state.txt for the UI."""
     localization.use_folder(folder)
@@ -352,7 +363,7 @@ def _run_split_stems(folder, bridge):
                HF_HUB_CACHE=str(bridge.STUDIO / "models" / "hf-cache"))
     sep_bin = str(ROOT / "separation" / "bin")
     env["PATH"] = sep_bin + ":/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "")
-    output = bridge.MEDIA / f"Stems_{Path(source_path).stem}"
+    output = new_stem_output(bridge.MEDIA, source_path)
     try:
         stems = stem_separation.separate_mix(
             source_path, output, model_id, n_stems, two_stems_target, segment, env, folder, bridge)
@@ -361,8 +372,7 @@ def _run_split_stems(folder, bridge):
         localization.use_folder(folder)
         bridge.write_state(folder, "cancelled", localization.t("split_cancelled"), export_dir=str(output))
         return
-    names = stem_separation.stem_names(model_id, n_stems)
-    written = "; ".join(f"{n}={stems[n]}" for n in names if n in stems)
+    written = "; ".join(f"{n}={p}" for n, p in stems.items())
     bridge.write_state(folder, "done", localization.t("split_done", stems=written),
                        export_dir=str(output), stems_json=json.dumps({n: str(p) for n, p in stems.items()}))
 

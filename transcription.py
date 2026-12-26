@@ -182,10 +182,10 @@ def tick_converter(div,tempos):
     return convert
 
 def timed_rows(mid,name,anchor,length):
-    div,rows,tempos=midi_export.note_tracks(mid,include_tempo=True)
+    div,rows,tempos=midi_export.note_tracks(mid,include_tempo=True,include_controls=True)
     t=tick_converter(div,tempos)
     result=[]
-    for voice,notes,end in rows:
+    for voice,notes,end,controls in rows:
         # Preserve actual model timing; do not invent or retime unrecognized notes.
         existing=[]
         for st,en,ch,pitch,vel in notes:
@@ -196,7 +196,12 @@ def timed_rows(mid,name,anchor,length):
             if b>a: existing.append((a,b,ch,pitch,vel))
         if existing:
             label=re.sub(r"[\r\n\t]+"," ",f"{name} | {voice}")[:150]
-            result.append((label,anchor,length,existing))
+            events=[]
+            for tick,status,ch,data1,data2 in controls:
+                at=t(tick)
+                if 0<=at<=length:
+                    events.append((at,status,ch,data1,data2))
+            result.append((label,anchor,length,existing,events))
     return result
 
 def choose_midi(out):
@@ -209,10 +214,12 @@ def choose_midi(out):
 def write_manifest(path,rows):
     if not rows: raise RuntimeError(localization.t("no_note_tracks"))
     if sum(len(x[3]) for x in rows)>200000: raise RuntimeError(localization.t("too_many_notes"))
+    if sum(len(x[4]) for x in rows)>1_000_000: raise RuntimeError(localization.t("midi_too_large"))
     lines=["SECONDS"]
-    for label,anchor,end,notes in rows:
+    for label,anchor,end,notes,controls in rows:
         lines.append(f"TRACK\t{label}\t{end:.9f}\t{anchor:.9f}")
         lines.extend(f"N\t{a:.9f}\t{b:.9f}\t{ch}\t{pitch}\t{vel}" for a,b,ch,pitch,vel in notes)
+        lines.extend(f"C\t{at:.9f}\t{status}\t{ch}\t{data1}\t{data2}" for at,status,ch,data1,data2 in controls)
     tmp=path.with_suffix(".tmp");tmp.write_text("\n".join(lines)+"\n",encoding="utf-8");tmp.replace(path)
 
 def separate(source,clip,folder,out,env,bridge,budget):

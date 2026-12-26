@@ -22,8 +22,9 @@ def read_vlq(data, offset):
         if b<128: return value,offset
     raise ValueError(localization.t("midi_bad_vlq"))
 
-def note_tracks(path, include_tempo=False):
+def note_tracks(path, include_tempo=False, include_controls=False):
     """Read existing note events from SMF 0/1, preserving their beat positions.
+    Optionally include existing CC and 14-bit pitch bend events per channel.
     The original .mid retains all other events, including its tempo map."""
     data=Path(path).read_bytes()
     if len(data)<14 or data[:4]!=b"MThd":
@@ -34,13 +35,14 @@ def note_tracks(path, include_tempo=False):
     off=8+hlen
     rows=[]
     tempos=[]
+    control_count=0
     for track_idx in range(ntracks):
         if data[off:off+4]!=b"MTrk": raise ValueError(localization.t("midi_bad_track"))
         size=struct.unpack_from(">I",data,off+4)[0]; off+=8
         chunk=data[off:off+size]; off+=size
         if len(chunk)!=size: raise ValueError(localization.t("midi_truncated_track"))
         name=localization.t("midi_voice", number=track_idx+1); tick=0; i=0; running=None
-        notes=[]; pending={}
+        notes=[]; pending={}; controls=[]
         while i<len(chunk):
             delta,i=read_vlq(chunk,i); tick+=delta
             b=chunk[i]
@@ -68,6 +70,10 @@ def note_tracks(path, include_tempo=False):
             count=1 if kind in (12,13) else 2
             values=chunk[i:i+count]; i+=count
             if len(values)!=count or any(x>=128 for x in values): raise ValueError(localization.t("midi_bad_event"))
+            if include_controls and kind in (11,14):
+                controls.append((tick,kind<<4,ch,values[0],values[1]))
+                control_count+=1
+                if control_count>1_000_000: raise ValueError(localization.t("midi_too_large"))
             if kind not in (8,9): continue
             pitch,vel=values
             key=ch,pitch
@@ -84,10 +90,13 @@ def note_tracks(path, include_tempo=False):
             for channel in sorted(set(n[2] for n in notes)):
                 group=sorted(n for n in notes if n[2]==channel)
                 label=name if len(set(n[2] for n in notes))==1 else localization.t("midi_channel", name=name, channel=channel+1)
-                rows.append((label,group,max(tick,max(n[1] for n in group))))
+                row=(label,group,max(tick,max(n[1] for n in group)))
+                if include_controls:
+                    row=row+([event for event in controls if event[2]==channel],)
+                rows.append(row)
     if not rows:
         raise ValueError(localization.t("midi_no_notes"))
-    if sum(len(notes) for _,notes,_ in rows)>200000:
+    if sum(len(row[1]) for row in rows)>200000:
         raise ValueError(localization.t("midi_too_large"))
     return (div,rows,tempos) if include_tempo else (div,rows)
 
@@ -113,13 +122,14 @@ def export(score, out_dir, job_id, folder):
     (folder/"abc2midi.log").write_text(report,encoding="utf-8")
     if proc.returncode or not temp.exists() or re.search(r"(?im)^\s*error\b",report):
         raise RuntimeError(localization.t("abc_conversion_failed", abc=abc))
-    div,rows=note_tracks(temp)
-    # Store note events in a simple manifest for REAPER, no new notes.
+    div,rows=note_tracks(temp,include_controls=True)
+    # Store existing notes and control events in a manifest for REAPER.
     lines=[f"PPQ\t{div}"]
-    for name,notes,end in rows:
+    for name,notes,end,controls in rows:
         clean=re.sub(r"[\r\n\t]+"," ",name)[:100]
         lines.append(f"TRACK\t{clean}\t{end}")
         lines.extend("N\t"+"\t".join(map(str,n)) for n in notes)
+        lines.extend("C\t"+"\t".join(map(str,event)) for event in controls)
     temp_tsv=folder/"converted.tsv"
     temp_tsv.write_text("\n".join(lines)+"\n",encoding="utf-8")
     for src,dst in ((temp,midi),(temp_tsv,tsv)):

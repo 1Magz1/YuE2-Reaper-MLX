@@ -43,6 +43,7 @@ local function run()
   local currentProject=1
   local cursors={[1]=2,[2]=80}
   local positions={}
+  local midiItems,midiNotes,midiControls={},{},{}
   local selection={
     {path=bass,name='Bass item',offset=1.25,length=2.5,pos=8},
     {path=vocals,name='Vocals item',offset=0.5,length=1.75,pos=10},
@@ -63,6 +64,19 @@ local function run()
     CountSelectedMediaItems=function() return #selection end,
     GetSelectedMediaItem=function(_,index) return selection[index+1] end,
     GetActiveTake=function(item) return item end,
+    TimeMap2_timeToQN=function(_,pos) return pos*2 end,
+    CreateNewMIDIItemInProj=function(_,start,ending,isQN)
+      local item={start=start,ending=ending,isQN=isQN}
+      midiItems[#midiItems+1]=item; return item
+    end,
+    MIDI_GetPPQPosFromProjTime=function(item,at) return (at-item.start)*960 end,
+    MIDI_GetPPQPosFromProjQN=function(item,qn) return (qn-item.start)*480 end,
+    MIDI_InsertNote=function(_,_,_,st,en,ch,pitch,vel)
+      midiNotes[#midiNotes+1]={st,en,ch,pitch,vel}; return true
+    end,
+    MIDI_InsertCC=function(_,_,_,at,status,ch,d1,d2)
+      midiControls[#midiControls+1]={at,status,ch,d1,d2}; return true
+    end,
     TakeIsMIDI=function(take) return take.midi or false end,
     GetMediaItemTake_Source=function(take) return take.path end,
     GetMediaSourceFileName=function(path) return path end,
@@ -94,6 +108,7 @@ local function run()
   local buttons={}
   local texts={}
   local checkboxChoice
+  local comboChoices,comboOptions={},{}
   local engineOptions={}
   local workflowOptions={}
   local click,used
@@ -121,7 +136,12 @@ local function run()
       if activeCombo=='##Source' and label==sourceChoice then sourceChoice=nil; return true end
       return false
     end,
-    Combo=function(_,_,value) return false,value end,
+    Combo=function(_,label,value,items)
+      comboOptions[label]=items
+      local choice=comboChoices[label]
+      if choice~=nil then comboChoices[label]=nil; return true,choice end
+      return false,value
+    end,
     Checkbox=function(_,label,value)
       if checkboxChoice and checkboxChoice.label==label then
         local choice=checkboxChoice.value
@@ -196,6 +216,9 @@ local function run()
   local second=root..'/requests/2'
   same(read(second..'/transcribe_mode.txt'),'files','no repeated separation')
   same(read(second..'/engine.txt'),'basic_pitch','engine')
+  same(read(second..'/bp_include_pitch_bends.txt'),'false','pitch bend setting reaches Python')
+  same(read(second..'/bp_min_note_length_ms.txt'),'150','minimum length setting reaches Python')
+  same(read(second..'/bp_onset_threshold.txt'),'0.65','onset threshold reaches Python')
   same(read(second..'/task.txt'),'full','task')
   same(read(second..'/sources.txt'),
     'бас "1".wav\t'..bass..'\t0.000000000\t0.000000000\t0.000000000','only manually selected file')
@@ -207,7 +230,16 @@ local function run()
     frame()
   end
   local itemManifest='Bass item\t'..bass..'\t1.250000000\t2.500000000\t6.000000000'
-  finish(2)
+  local secondsManifest=home..'/seconds.notes.tsv'
+  write(secondsManifest,'SECONDS\nTRACK\tVoice\t2.000000000\t1.500000000\nN\t0\t0.5\t3\t60\t80\nC\t0.25\t224\t3\t127\t127\nC\t0.5\t176\t3\t1\t100\n')
+  write(second..'/state.txt','state=done\nnotes='..secondsManifest..'\ntracks=1\n')
+  frame()
+  same(#midiItems,1,'seconds MIDI item imported')
+  same(midiItems[1].start,3.5,'seconds item anchor')
+  same(midiItems[1].isQN,false,'seconds mode')
+  same(table.concat(midiNotes[1],','),'0.0,480.0,3,60,80','seconds note preserved')
+  same(table.concat(midiControls[1],','),'240.0,224,3,127,127','seconds bend bytes and time')
+  same(table.concat(midiControls[2],','),'480.0,176,3,1,100','seconds CC bytes and time')
   workflowChoice='Multitrack MIDI (files)'
   chosenFile=bass
   frame('Add audio file')
@@ -219,7 +251,14 @@ local function run()
   same(read(third..'/sources.txt'),
     'бас "1".wav\t'..bass..'\t0.000000000\t0.000000000\t0.000000000\n'..
     'lead 🎵.wav\t'..vocals..'\t0.000000000\t0.000000000\t0.000000000','multiple files selected')
-  finish(3)
+  local ppqManifest=home..'/ppq.notes.tsv'
+  write(ppqManifest,'PPQ\t480\nTRACK\tVoice\t480\nN\t0\t480\t3\t60\t80\nC\t240\t224\t3\t0\t64\n')
+  write(third..'/state.txt','state=done\nnotes='..ppqManifest..'\ntracks=1\n')
+  frame()
+  same(#midiItems,2,'PPQ MIDI item imported')
+  same(midiItems[2].isQN,true,'PPQ mode')
+  same(midiItems[2].start,4,'PPQ anchor')
+  same(table.concat(midiControls[3],','),'240.0,224,3,0,64','PPQ bend bytes and time')
   workflowChoice='Split mix to MIDI'
   chosenFile=source
   frame('Choose audio file')
@@ -297,6 +336,27 @@ local function run()
   same(#commands,8,'another split started')
   finish(8)
   same(buttons['Import stems here'],nil,'cancelled next job does not expose stale stem results')
+  same(comboOptions['##split_stems'],'2\0'..'4\0','four-stem model options')
+  comboChoices['##split_stems']=0
+  comboChoices['##split_two_stems']=2
+  frame('Split mix to stems')
+  same(read(root..'/requests/9/n_stems.txt'),'2','two stem count')
+  same(read(root..'/requests/9/two_stems.txt'),'bass','bass target selected')
+  finish(9)
+  comboChoices['##split_model']=2
+  comboChoices['##split_two_stems']=5
+  frame('Split mix to stems')
+  same(comboOptions['##split_stems'],'2\0'..'6\0','six-stem model options')
+  same(read(root..'/requests/10/two_stems.txt'),'guitar','guitar target selected')
+  finish(10)
+  comboChoices['##split_stems']=1
+  frame('Split mix to stems')
+  same(read(root..'/requests/11/n_stems.txt'),'6','all six stems')
+  finish(11)
+  comboChoices['##split_model']=0
+  frame('Split mix to stems')
+  same(read(root..'/requests/12/n_stems.txt'),'4','switch back to native four stems')
+  finish(12)
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

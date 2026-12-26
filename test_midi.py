@@ -6,6 +6,17 @@ import unittest
 from unittest.mock import patch
 import bridge
 import midi_export
+import transcription
+
+def control_fixture():
+    # Two isolated note events and diagnostic CC/bend values on two channels.
+    track=(b"\x00\xb0\x01\x50\x00\xe0\x00\x40"
+           b"\x00\x90\x3c\x40\x00\x91\x3d\x40\x00\xb1\x02\x21"
+           b"\x81\x70\xff\x51\x03\x0f\x42\x40"
+           b"\x81\x70\xe0\x7f\x7f\x00\x00\x40"
+           b"\x81\x70\x80\x3c\x00\x00\x81\x3d\x00"
+           b"\x00\xe0\x00\x00\x00\xff\x2f\x00")
+    return b"MThd"+struct.pack(">IHHH",6,0,1,480)+b"MTrk"+struct.pack(">I",len(track))+track
 
 class MidiTests(unittest.TestCase):
     def test_final_event_only(self):
@@ -31,6 +42,39 @@ class MidiTests(unittest.TestCase):
             path.write_bytes(b"MThd"+struct.pack(">IHHH",6,0,1,480)+b"MTrk"+struct.pack(">I",len(track))+track)
             with self.assertRaisesRegex(ValueError,"no explicit"):
                 midi_export.note_tracks(path)
+
+    def test_control_events_keep_channel_bytes_and_time(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"fixture.mid";path.write_bytes(control_fixture())
+            div,rows,tempos=midi_export.note_tracks(path,include_tempo=True,include_controls=True)
+            self.assertEqual(div,480)
+            self.assertEqual(tempos,[(240,1000000)])
+            self.assertEqual(rows[0][3],[(0,176,0,1,80),(0,224,0,0,64),
+                                        (480,224,0,127,127),(480,224,0,0,64),(720,224,0,0,0)])
+            self.assertEqual(rows[1][3],[(0,176,1,2,33)])
+            timed=transcription.timed_rows(path,"Source",2.5,1.0)
+            self.assertEqual(timed[0][3],[(0.0,1.0,0,60,64)])
+            self.assertEqual(timed[0][4],[(0.0,176,0,1,80),(0.0,224,0,0,64),
+                                         (0.75,224,0,127,127),(0.75,224,0,0,64)])
+            manifest=Path(td)/"manifest.tsv"
+            transcription.write_manifest(manifest,timed)
+            self.assertIn("C\t0.750000000\t224\t0\t127\t127\n",manifest.read_text())
+            self.assertNotIn("C\t1.250000000",manifest.read_text())
+
+    def test_ppq_export_contains_controls(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder=Path(td);out=folder/"out"
+            def fake_converter(args,**kwargs):
+                Path(args[-1]).write_bytes(control_fixture())
+                return type("Result",(),{"returncode":0,"stdout":"","stderr":""})()
+            with patch.object(midi_export,"converter",return_value="abc2midi"), \
+                 patch.object(midi_export.subprocess,"run",side_effect=fake_converter):
+                result=midi_export.export("K:C\n",out,"a"*32,folder)
+            manifest=Path(result["notes"]).read_text()
+            self.assertIn("PPQ\t480\n",manifest)
+            self.assertIn("C\t480\t224\t0\t127\t127\n",manifest)
+            self.assertIn("C\t0\t176\t1\t2\t33\n",manifest)
+            self.assertEqual(Path(result["midi"]).read_bytes(),control_fixture())
 
     def test_early_midi_saves_before_cancel(self):
         ID="c"*32

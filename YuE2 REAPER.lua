@@ -98,7 +98,6 @@ local bp_melodia, bp_pitchbends, bp_multiplepb, bp_tempo = true, true, false, 12
 local split_model=1
 local split_models={'htdemucs','htdemucs_ft','htdemucs_6s','mdx_q','mdx_extra_q'}
 local split_stems=4
-local split_stems_keys={2,4,6}
 local split_segment=7
 local split_two_stems='vocals'
 local split_import=true
@@ -119,6 +118,7 @@ bp_pitchbends = load_setting('bp_pitchbends', 'true') == 'true'
 bp_multiplepb = load_setting('bp_multiplepb', 'false') == 'true'
 bp_tempo = tonumber(load_setting('bp_tempo', '120'))
 split_model = tonumber(load_setting('split_model', '1'))
+if not split_models[split_model] then split_model=1 end
 split_stems = tonumber(load_setting('split_stems', '4'))
 split_source_mode = tonumber(load_setting('split_source_mode', '2'))
 mix_midi_source_mode = load_setting('mix_midi_source_mode','2')=='1' and 1 or 2
@@ -200,7 +200,7 @@ local function read_manifest(path)
   local raw=get(path)
   if not raw then error(T('err_missing_midi_manifest')) end
   local ppq, tracks, current = nil, {}, nil
-  local count=0
+  local count,controlCount=0,0
   local secondsMode=false
   for line in raw:gmatch('[^\r\n]+') do
     local div=line:match('^PPQ\t(%d+)$')
@@ -211,9 +211,18 @@ local function read_manifest(path)
       if secondsMode then name,ending,anchor=line:match('^TRACK\t([^\t]+)\t([^\t]+)\t([^\t]+)$')
       else name,ending=line:match('^TRACK\t([^\t]+)\t(%d+)$'); anchor=0 end
       if name then
-        current={name=name,ending=tonumber(ending),anchor=tonumber(anchor),notes={}}
+        current={name=name,ending=tonumber(ending),anchor=tonumber(anchor),notes={},controls={}}
         if not current.ending or current.ending<=0 or not current.anchor then error(T('err_invalid_track_timing')) end
         tracks[#tracks+1]=current
+      elseif line:sub(1,2)=='C\t' then
+        local at,status,ch,data1,data2=line:match('^C\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)$')
+        at,status,ch,data1,data2=tonumber(at),tonumber(status),tonumber(ch),tonumber(data1),tonumber(data2)
+        if not (current and at and at>=0 and at<=current.ending+0.00001 and (status==176 or status==224) and ch and ch<=15 and data1 and data1<=127 and data2 and data2<=127) then
+          error(T('err_invalid_control_manifest'))
+        end
+        current.controls[#current.controls+1]={at,status,ch,data1,data2}
+        controlCount=controlCount+1
+        if controlCount>1000000 then error(T('err_invalid_midi_manifest')) end
       else
         local st,en,ch,pitch,vel=line:match('^N\t([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)$')
         st,en,ch,pitch,vel=tonumber(st),tonumber(en),tonumber(ch),tonumber(pitch),tonumber(vel)
@@ -269,6 +278,17 @@ local function do_import_midi(project,pos)
         end
         if not r.MIDI_InsertNote(take,false,false,st,en,n[3],n[4],n[5],true) then
           error(T('err_cannot_insert_note'))
+        end
+      end
+      for _,event in ipairs(voice.controls) do
+        local ppqpos
+        if secondsMode then
+          ppqpos=r.MIDI_GetPPQPosFromProjTime(take,baseTime+event[1])
+        else
+          ppqpos=r.MIDI_GetPPQPosFromProjQN(take,qn+event[1]/division)
+        end
+        if not r.MIDI_InsertCC(take,false,false,ppqpos,event[2],event[3],event[4],event[5]) then
+          error(T('err_cannot_insert_control'))
         end
       end
       r.MIDI_Sort(take)
@@ -615,6 +635,9 @@ local function split_stems_controls()
   combo_font_pop(font2)
   combo_pad_pop(pad2)
   split_model=split_model+1
+  local six=split_models[split_model]=='htdemucs_6s'
+  local split_stems_keys={2,six and 6 or 4}
+  if split_stems~=2 then split_stems=split_stems_keys[2] end
   local n_stems_opts={}
   for _,n in ipairs(split_stems_keys) do n_stems_opts[#n_stems_opts+1]=tostring(n) end
   local split_stems_pos=1
@@ -629,11 +652,11 @@ local function split_stems_controls()
   combo_pad_pop(pad3)
   split_stems=split_stems_keys[split_stems_pos+1]
   changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,30)
-  if split_models[split_model]=='htdemucs_6s' and split_stems==4 then
-    split_stems=6
-  end
   if split_stems==2 then
-    local two_opts={'vocals','no_vocals'}
+    local two_opts={'vocals','drums','bass','other'}
+    if six then two_opts[#two_opts+1]='piano'; two_opts[#two_opts+1]='guitar' end
+    local two_labels={}
+    for _,v in ipairs(two_opts) do two_labels[#two_labels+1]=v..' + no_'..v end
     local known=false
     for _,v in ipairs(two_opts) do if v==split_two_stems then known=true; break end end
     if not known then split_two_stems='vocals' end
@@ -644,10 +667,10 @@ local function split_stems_controls()
     select_label(T('split_two_stems'))
     local pad4=combo_pad_push()
     local font4=combo_font_push()
-    changed,two_pos=I.Combo(ctx,'##split_two_stems',two_pos-1,table.concat(two_opts,'\0')..'\0',#two_opts)
+    changed,two_pos=I.Combo(ctx,'##split_two_stems',two_pos-1,table.concat(two_labels,'\0')..'\0',#two_opts)
     combo_font_pop(font4)
     combo_pad_pop(pad4)
-    split_two_stems=two_opts[two_pos]
+    split_two_stems=two_opts[two_pos+1]
   end
   changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
   I.Separator(ctx)
@@ -729,9 +752,9 @@ local function transcribe_controls()
     end)
     if not ok then message=tostring(inputs)
     else launch('transcribe',{sources=inputs,task=taskKeys[task],engine=engineKeys[engine],budget=budget,transcribe_mode=is_split and 'split' or 'files',
-      bp_onset=tostring(bp_onset),bp_frame=tostring(bp_frame),bp_minlen=tostring(bp_minlen),
-      bp_minf=bp_minf,bp_maxf=bp_maxf,bp_melodia=tostring(bp_melodia),bp_pitchbends=tostring(bp_pitchbends),
-      bp_multiplepb=tostring(bp_multiplepb),bp_tempo=tostring(bp_tempo)}) end
+      bp_onset_threshold=tostring(bp_onset),bp_frame_threshold=tostring(bp_frame),bp_min_note_length_ms=tostring(bp_minlen),
+      bp_min_freq=bp_minf,bp_max_freq=bp_maxf,bp_melodia_trick=tostring(bp_melodia),bp_include_pitch_bends=tostring(bp_pitchbends),
+      bp_multiple_pitch_bends=tostring(bp_multiplepb),bp_midi_tempo=tostring(bp_tempo)}) end
   end
 end
 

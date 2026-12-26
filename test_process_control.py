@@ -80,7 +80,11 @@ class ProcessControlTests(unittest.TestCase):
             state = (folder / "state.txt").read_text()
             self.assertIn("state=cancelled", state)
             self.assertNotIn("stems_json=", state)
-            self.assertTrue((media / "Stems_source").is_dir())
+            output = Path(next(line.split("=", 1)[1] for line in state.splitlines()
+                               if line.startswith("export_dir=")))
+            self.assertEqual(output.parent, media)
+            self.assertTrue(output.name.startswith("Stems_source_"))
+            self.assertTrue(output.is_dir())
             with (root / "bridge.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(lock, fcntl.LOCK_UN)

@@ -24,7 +24,6 @@ MODELS = {
 
 STEM_NAMES_4 = ("vocals", "drums", "bass", "other")
 STEM_NAMES_6 = ("vocals", "drums", "bass", "other", "piano", "guitar")
-STEM_NAMES_2 = ("vocals", "no_vocals")
 
 
 def available_models():
@@ -36,12 +35,15 @@ def default_stems_for(model_id: str) -> int:
     return MODELS[model_id][1]
 
 
-def stem_names(model_id: str, n_stems: int):
+def stem_names(model_id: str, n_stems: int, two_stems_target="vocals"):
+    available = STEM_NAMES_6 if default_stems_for(model_id) == 6 else STEM_NAMES_4
     if n_stems == 2:
-        return STEM_NAMES_2
-    if n_stems == 6:
-        return STEM_NAMES_6
-    return STEM_NAMES_4
+        # Old settings exposed the complement as a target; both outputs are identical.
+        target = "vocals" if two_stems_target == "no_vocals" else two_stems_target
+        if target not in available:
+            raise ValueError(localization.t("invalid_split_target"))
+        return (target, "no_" + target)
+    return available
 
 
 def find_demucs(env):
@@ -63,11 +65,12 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
     input_path = Path(input_path)
     output_dir = Path(output_dir)
     check_cancel(folder)
+    localization.use_folder(folder)
+    names = stem_names(model_id, n_stems, two_stems_target)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     demucs = find_demucs(env)
 
-    localization.use_folder(folder)
     bridge.write_state(folder, "running", localization.t("separating"))
 
     args = list(demucs)
@@ -75,12 +78,13 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
     if segment and segment > 0:
         args += ["--segment", str(segment)]
     if n_stems == 2:
-        args += ["--two-stems", two_stems_target or "vocals"]
+        args += ["--two-stems", names[0]]
     args += [str(input_path)]
 
     log_path = folder / "separation.log"
     # Standalone separation historically has no fixed execution timeout.
     run_child(args, folder, env, log_path, cwd=str(output_dir), timeout=None)
+    check_cancel(folder)
 
     stem_dir = output_dir / model_id / input_path.stem
     if not stem_dir.is_dir():
@@ -92,12 +96,11 @@ def separate_mix(input_path, output_dir, model_id, n_stems, two_stems_target, se
             raise RuntimeError(localization.t("missing_stem_output"))
 
     result = {}
-    names = stem_names(model_id, n_stems)
     for name in names:
         wav = stem_dir / f"{name}.wav"
         if wav.is_file():
             result[name] = wav
-    if not result:
-        raise RuntimeError(localization.t("no_stems_produced"))
+        else:
+            raise RuntimeError(localization.t("missing_stem", name=name))
     check_cancel(folder)
     return result
