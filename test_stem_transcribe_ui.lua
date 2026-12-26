@@ -1,0 +1,230 @@
+-- Exercise split -> completed result -> optional manual transcription in a fake REAPER.
+-- No external process, model, or actual audio processing is launched.
+local checks=0
+local function same(a,b,label)
+  checks=checks+1
+  assert(a==b,(label or '')..': '..tostring(a)..' ~= '..tostring(b))
+end
+local function shellq(s) return "'"..s:gsub("'","'\\''").."'" end
+local function write(path,data)
+  local f=assert(io.open(path,'wb')); f:write(data); f:close()
+end
+local function read(path)
+  local f=assert(io.open(path,'rb')); local s=f:read('*a'); f:close(); return s
+end
+local execute,getenv=os.execute,os.getenv
+local home=os.tmpname()
+os.remove(home)
+local root=home..'/Library/Application Support/YuE2 REAPER'
+local fakeUI=home..'/imgui'
+
+local function run()
+  assert(execute('mkdir -p '..shellq(root..'/Studio/.venv/bin')..' '..shellq(fakeUI)))
+  for _,name in ipairs({'localization.lua','presets.lua','prompt_wrap.lua','section_tags.lua'}) do
+    write(root..'/'..name,read(name))
+  end
+  write(root..'/Studio/.venv/bin/python','')
+  write(root..'/bridge.py','')
+  write(fakeUI..'/imgui.lua','return function() return _G.__stem_test_imgui end')
+  local source=home..'/input.wav'
+  local bass=home..'/бас "1".wav'
+  local vocals=home..'/lead 🎵.wav'
+  local drums=home..'/drums.wav'
+  for _,path in ipairs({source,bass,vocals,drums}) do write(path,'fixture') end
+
+  os.getenv=function(name) if name=='HOME' then return home end; return getenv(name) end
+  local commands={}
+  os.execute=function(command) commands[#commands+1]=command; return true end
+  local persisted={language='en',split_import='false',bp_onset='0.65',
+    bp_minlen='150',bp_pitchbends='false'}
+  local pending,clock,guid= nil,0,0
+  local chosenFile=source
+  local importedPaths={}
+  local selection={
+    {path=bass,name='Bass item',offset=1.25,length=2.5,pos=8},
+    {path=vocals,name='Vocals item',offset=0.5,length=1.75,pos=10},
+  }
+  reaper=setmetatable({
+    ImGui_GetBuiltinPath=function() return fakeUI end,
+    GetExtState=function(_,key) return persisted[key] or '' end,
+    SetExtState=function(_,key,value) persisted[key]=value end,
+    MB=function(message) error(message) end,
+    time_precise=function() return clock end,
+    genGuid=function() guid=guid+1; return tostring(guid) end,
+    RecursiveCreateDirectory=function(path) assert(execute('mkdir -p '..shellq(path))) end,
+    EnumProjects=function() return 1 end,
+    GetCursorPositionEx=function() return 2 end,
+    GetUserFileNameForRead=function() return true,chosenFile end,
+    PCM_Source_CreateFromFile=function(path) importedPaths[path]=true; return path end,
+    GetMediaSourceLength=function() return 10,false end,
+    CountSelectedMediaItems=function() return #selection end,
+    GetSelectedMediaItem=function(_,index) return selection[index+1] end,
+    GetActiveTake=function(item) return item end,
+    TakeIsMIDI=function(take) return take.midi or false end,
+    GetMediaItemTake_Source=function(take) return take.path end,
+    GetMediaSourceFileName=function(path) return path end,
+    GetMediaItemTakeInfo_Value=function(take,key)
+      if key=='D_STARTOFFS' then return take.offset end
+      if key=='D_PLAYRATE' then return 1 end
+      return 0
+    end,
+    GetMediaItemInfo_Value=function(item,key)
+      return key=='D_LENGTH' and item.length or item.pos
+    end,
+    GetTakeNumStretchMarkers=function() return 0 end,
+    GetTakeName=function(take) return take.name end,
+    CountTracks=function() return 0 end,
+    GetTrack=function() return {} end,
+    AddMediaItemToTrack=function() return {} end,
+    AddTakeToMediaItem=function() return {} end,
+    SetMediaItemTake_Source=function() return true end,
+    defer=function(fn) pending=fn end,
+  },{__index=function() return function() end end})
+  local workflowChoice='Split mix to stems'
+  local engineChoice,sourceChoice,activeCombo
+  local buttons={}
+  local engineOptions={}
+  local workflowOptions={}
+  local click,used
+  local I={
+    CreateContext=function() return {} end,
+    Begin=function() return true,true end,
+    GetWindowSize=function() return 820,920 end,
+    GetFontSize=function() return 14 end,
+    CreateFont=function() return {} end,
+    BeginCombo=function(_,label)
+      activeCombo=label
+      return (label=='##Workflow' and workflowChoice~=nil)
+        or (label=='##Transcription engine' and engineChoice~=nil)
+        or (label=='##Source' and sourceChoice~=nil)
+    end,
+    Selectable=function(_,label)
+      if activeCombo=='##Workflow' then
+        workflowOptions[label]=true
+        if label==workflowChoice then workflowChoice=nil; return true end
+      end
+      if activeCombo=='##Transcription engine' then
+        engineOptions[label]=true
+        if label==engineChoice then engineChoice=nil; return true end
+      end
+      if activeCombo=='##Source' and label==sourceChoice then sourceChoice=nil; return true end
+      return false
+    end,
+    Combo=function(_,_,value) return false,value end,
+    Checkbox=function(_,_,value) return false,value end,
+    SliderInt=function(_,_,value) return false,value end,
+    InputText=function(_,_,value) return false,value end,
+    Button=function(_,label)
+      buttons[label]=true
+      if label==click then click=nil; used=true; return true end
+      return false
+    end,
+  }
+  _G.__stem_test_imgui=setmetatable(I,{__index=function() return function() end end})
+  local function frame(button)
+    click,used=button,false
+    buttons={}
+    clock=clock+1
+    local fn=assert(pending); pending=nil; fn()
+    assert(pending,'UI stopped')
+    if button then same(used,true,'button clicked: '..button) end
+  end
+  dofile('YuE2 REAPER.lua')
+  frame('Choose audio file')
+  same(workflowOptions['Selected Item(s) to MIDI'],nil,'removed workflow absent')
+  for _,name in ipairs({'Create','Audio to MIDI','Multitrack MIDI (files)','Split mix to MIDI','Split mix to stems'}) do
+    same(workflowOptions[name],true,'workflow retained: '..name)
+  end
+  local workflowCount=0
+  for _ in pairs(workflowOptions) do workflowCount=workflowCount+1 end
+  same(workflowCount,5,'exactly five workflows')
+  frame('Split mix to stems')
+  same(#commands,1,'separation started')
+  local request=root..'/requests/1'
+  same(read(request..'/source.txt'),source,'split source')
+  local state='state=done\nexport_dir='..home..'\nstems_json={"bass":"'..home..'/\\u0431\\u0430\\u0441 \\"1\\".wav","vocals":"'..home..'/lead \\ud83c\\udfb5.wav","drums":"'..drums..'"}\n'
+  write(request..'/state.txt',state)
+  frame()
+  same(buttons['Transcribe stems to MIDI'],nil,'no direct transcription button')
+  same(buttons['Import stems here'],true,'manual stem import remains')
+  same(buttons['Show export'],true,'show export remains')
+  same(#commands,1,'completed split does not launch transcription')
+  frame('Import stems here')
+  same(importedPaths[bass],true,'Unicode and escaped quotes in path')
+  same(importedPaths[vocals],true,'Unicode surrogate pair in path')
+  same(importedPaths[drums],true,'drums still imported as audio')
+  same(#commands,1,'import does not launch transcription')
+
+  -- The user explicitly changes workflow, chooses a model and an audio file.
+  workflowChoice='Audio to MIDI'
+  engineChoice='Basic Pitch (Spotify, CPU)'
+  chosenFile=bass
+  frame('Choose audio file')
+  same(engineOptions['SheetSage2 (MLX Studio)'],true,'SheetSage2 remains available')
+  same(engineOptions['Basic Pitch (Spotify, CPU)'],true,'Basic Pitch remains available')
+  same(#commands,1,'changing workflow and choosing a file does not start work')
+  frame('Transcribe to MIDI')
+  same(#commands,2,'manual transcription started')
+  same(commands[2]:find("'transcribe'",1,true)~=nil,true,'worker action')
+  local second=root..'/requests/2'
+  same(read(second..'/transcribe_mode.txt'),'files','no repeated separation')
+  same(read(second..'/engine.txt'),'basic_pitch','engine')
+  same(read(second..'/task.txt'),'full','task')
+  same(read(second..'/sources.txt'),
+    'бас "1".wav\t'..bass..'\t0.000000000\t0.000000000\t0.000000000','only manually selected file')
+  same(read(request..'/state.txt'),state,'previous job preserved')
+  same(io.open(request..'/sources.txt','rb'),nil,'no mutation of completed split request')
+
+  local function finish(id)
+    write(root..'/requests/'..id..'/state.txt','state=cancelled\n')
+    frame()
+  end
+  local itemManifest='Bass item\t'..bass..'\t1.250000000\t2.500000000\t6.000000000'
+  finish(2)
+  workflowChoice='Multitrack MIDI (files)'
+  chosenFile=bass
+  frame('Add audio file')
+  chosenFile=vocals
+  frame('Add audio file')
+  frame('Transcribe to MIDI')
+  local third=root..'/requests/3'
+  same(read(third..'/transcribe_mode.txt'),'files','multitrack file mode')
+  same(read(third..'/sources.txt'),
+    'бас "1".wav\t'..bass..'\t0.000000000\t0.000000000\t0.000000000\n'..
+    'lead 🎵.wav\t'..vocals..'\t0.000000000\t0.000000000\t0.000000000','multiple files selected')
+  finish(3)
+  workflowChoice='Split mix to MIDI'
+  chosenFile=source
+  frame('Choose audio file')
+  frame('Transcribe to MIDI')
+  local fourth=root..'/requests/4'
+  same(read(fourth..'/transcribe_mode.txt'),'split','split file still separates mix')
+  same(read(fourth..'/sources.txt'),'input.wav\t'..source..'\t0.000000000\t0.000000000\t0.000000000','split file source')
+
+  finish(4)
+  sourceChoice='Selected REAPER item'
+  frame('Transcribe to MIDI')
+  same(#commands,4,'split rejects multiple selected audio items')
+  selection[2]=nil
+  selection[1].midi=true
+  frame('Transcribe to MIDI')
+  same(#commands,4,'split rejects MIDI items')
+  selection[1].midi=false
+  frame('Transcribe to MIDI')
+  local fifth=root..'/requests/5'
+  same(read(fifth..'/transcribe_mode.txt'),'split','split item still separates mix')
+  same(read(fifth..'/sources.txt'),itemManifest,'split item preserves crop and timeline anchor')
+  same(persisted.mix_midi_source_mode,'1','mix source choice saved')
+  finish(5)
+  workflowChoice='Audio to MIDI'
+  frame()
+  same(buttons['Choose audio file'],true,'single file workflow still available')
+  workflowChoice='Split mix to MIDI'
+  frame()
+  same(buttons['Choose audio file'],nil,'mix item choice restored')
+end
+local ok,err=xpcall(run,debug.traceback)
+os.execute,os.getenv=execute,getenv
+execute('rm -rf '..shellq(home))
+assert(ok,err)
+print('Stem transcription UI: '..checks..' checks PASS')

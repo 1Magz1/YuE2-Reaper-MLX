@@ -70,7 +70,7 @@ local quality, cot, low, budget = 1, 1, 1, 8
 local qualityKeys = {'fast', 'quality'}
 local cotKeys = {'full', 'melody', 'off'}
 local lowKeys = {'on', 'auto', 'off'}
-local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_items','wf_split','wf_stems'}
+local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_split','wf_stems'}
 local outputLabelKeys={'out_midi','out_audio','out_both'}
 local qualityLabelKeys={'quality_fast','quality_quality'}
 local cotLabelKeys={'cot_full','cot_melody','cot_off'}
@@ -103,6 +103,8 @@ local split_segment=7
 local split_two_stems='vocals'
 local split_import=true
 local split_source_mode=2  -- 1 = selected REAPER item, 2 = audio file
+-- Keep the mix-to-MIDI source independent of the stem separator.
+local mix_midi_source_mode=2
 local recovery = r.GetExtState('YuE2 REAPER MLX', 'last_job')
 
 -- Load persisted settings
@@ -119,6 +121,7 @@ bp_tempo = tonumber(load_setting('bp_tempo', '120'))
 split_model = tonumber(load_setting('split_model', '1'))
 split_stems = tonumber(load_setting('split_stems', '4'))
 split_source_mode = tonumber(load_setting('split_source_mode', '2'))
+mix_midi_source_mode = load_setting('mix_midi_source_mode','2')=='1' and 1 or 2
 split_segment = tonumber(load_setting('split_segment', '7'))
 split_two_stems = load_setting('split_two_stems', 'vocals')
 split_import = load_setting('split_import', 'true') == 'true'
@@ -292,16 +295,65 @@ local function do_import(project,pos)
   message=table.concat(results,' | ')
 end
 
--- Minimal JSON decoder for the simple flat object produced by bridge.
--- Expects: {"key": "value with spaces", "key2": "value2"}
+-- Decode the flat string-to-string object produced by bridge, including
+-- escaped path characters and non-ASCII filenames (json.dumps defaults to ASCII).
 local function json_decode(s)
-  local result = {}
-  if type(s) ~= 'string' then return result end
-  s = s:match('^{%s*(.*)%s*}$') or s
-  if s:match('^%s*$') then return result end
-  for k, v in s:gmatch('"([^"]-)":%s*"([^"]-)"') do
-    result[k] = v
+  local result, i = {}, 1
+  local function invalid() error(T('err_invalid_midi_manifest')) end
+  if type(s)~='string' then invalid() end
+  local function whitespace() i=(s:find('%S',i) or #s+1) end
+  local function consume(c)
+    whitespace()
+    if s:sub(i,i)~=c then invalid() end
+    i=i+1
   end
+  local escapes={['"']='"',['\\']='\\',['/']='/',b='\b',f='\f',n='\n',r='\r',t='\t'}
+  local function codepoint()
+    local hex=s:sub(i,i+3)
+    if #hex~=4 or not hex:match('^%x%x%x%x$') then invalid() end
+    i=i+4
+    return tonumber(hex,16)
+  end
+  local function read_string()
+    consume('"')
+    local parts={}
+    while i<=#s do
+      local c=s:sub(i,i); i=i+1
+      if c=='"' then return table.concat(parts) end
+      if c=='\\' then
+        local esc=s:sub(i,i); i=i+1
+        if esc=='u' then
+          local value=codepoint()
+          if value>=0xD800 and value<=0xDBFF then
+            if s:sub(i,i+1)~='\\u' then invalid() end
+            i=i+2
+            local low=codepoint()
+            if low<0xDC00 or low>0xDFFF then invalid() end
+            value=0x10000+(value-0xD800)*0x400+low-0xDC00
+          elseif value>=0xDC00 and value<=0xDFFF then invalid() end
+          parts[#parts+1]=utf8.char(value)
+        elseif escapes[esc] then parts[#parts+1]=escapes[esc]
+        else invalid() end
+      else
+        if c:byte()<32 then invalid() end
+        parts[#parts+1]=c
+      end
+    end
+    invalid()
+  end
+  consume('{'); whitespace()
+  if s:sub(i,i)~='}' then
+    while true do
+      local key=read_string()
+      consume(':')
+      result[key]=read_string()
+      whitespace()
+      if s:sub(i,i)=='}' then break end
+      consume(',')
+    end
+  end
+  consume('}'); whitespace()
+  if i<=#s then invalid() end
   return result
 end
 
@@ -464,10 +516,11 @@ local function source_line(name,path,offset,length,anchor)
   return table.concat({safe_field(name),safe_field(path),string.format('%.9f',offset),string.format('%.9f',length),string.format('%.9f',anchor)},'\t')
 end
 
-local function selected_sources()
+local function selected_sources(single)
   local project=r.EnumProjects(-1,'')
   local cursor=r.GetCursorPositionEx(project)
   local n=r.CountSelectedMediaItems(project)
+  if single and n~=1 then error(T('err_split_no_item')) end
   if n<1 or n>24 then error(T('err_select_items')) end
   local lines={}
   for i=0,n-1 do
@@ -603,6 +656,13 @@ local function split_stems_controls()
 end
 
 local function transcribe_controls()
+  local is_split=workflow==4
+  local use_items=false
+  if is_split then
+    local source_modes={T('split_source_item'),T('split_source_file')}
+    mix_midi_source_mode=combo(T('split_source'),source_modes,mix_midi_source_mode)
+    use_items=mix_midi_source_mode==1
+  end
   local tasks=option_labels(taskLabelKeys)
   task=combo(T('transcription_task'),tasks,task)
   changed,engine_flag=I.Checkbox(ctx,T('transcription_engine'),engine==2)
@@ -623,26 +683,28 @@ local function transcribe_controls()
   end
   changed,budget=I.SliderInt(ctx,T('ram_budget'),budget,6,12)
   I.TextWrapped(ctx,T('hint_transcribe_offline'))
-  if workflow==4 then
+  if use_items then
     I.TextWrapped(ctx,T('hint_transcribe_items'))
+    I.TextWrapped(ctx,T('hint_transcribe_split_item'))
     I.Text(ctx,T('selected_audio_items',{count=r.CountSelectedMediaItems(0)}))
   else
-    if I.Button(ctx,T(workflow==3 and 'add_audio_file' or 'choose_audio_file')) then
+    local multiple_files=workflow==3
+    if I.Button(ctx,T(multiple_files and 'add_audio_file' or 'choose_audio_file')) then
       local yes,path=r.GetUserFileNameForRead('',T('select_audio_file'),'')
       if yes and path~='' then
-        if workflow~=3 then selectedFiles={path}
+        if not multiple_files then selectedFiles={path}
         elseif #selectedFiles<24 then selectedFiles[#selectedFiles+1]=path end
       end
     end
     I.SameLine(ctx)
     if I.Button(ctx,T('clear_files')) then selectedFiles={} end
     for i,path in ipairs(selectedFiles) do I.TextWrapped(ctx,tostring(i)..'. '..path) end
-    if workflow==5 then I.TextWrapped(ctx,T('hint_transcribe_split')) end
   end
+  if is_split then I.TextWrapped(ctx,T('hint_transcribe_split')) end
   changed,auto=I.Checkbox(ctx,T('auto_import_midi'),auto)
   if I.Button(ctx,T('transcribe_to_midi'),-1,34) then
     local ok,inputs=pcall(function()
-      if workflow==4 then return selected_sources() end
+      if use_items then return selected_sources(true) end
       local lines={}
       if #selectedFiles<1 then error(T('err_choose_audio_first')) end
       if workflow~=3 and #selectedFiles~=1 then error(T('err_choose_one_file')) end
@@ -653,7 +715,7 @@ local function transcribe_controls()
       return table.concat(lines,'\n')
     end)
     if not ok then message=tostring(inputs)
-    else launch('transcribe',{sources=inputs,task=taskKeys[task],engine=engineKeys[engine],budget=budget,transcribe_mode=workflow==5 and 'split' or workflow==4 and 'items' or 'files',
+    else launch('transcribe',{sources=inputs,task=taskKeys[task],engine=engineKeys[engine],budget=budget,transcribe_mode=is_split and 'split' or 'files',
       bp_onset=tostring(bp_onset),bp_frame=tostring(bp_frame),bp_minlen=tostring(bp_minlen),
       bp_minf=bp_minf,bp_maxf=bp_maxf,bp_melodia=tostring(bp_melodia),bp_pitchbends=tostring(bp_pitchbends),
       bp_multiplepb=tostring(bp_multiplepb),bp_tempo=tostring(bp_tempo)}) end
@@ -718,7 +780,7 @@ local function controls()
     workflow=wf; selectedFiles={}
     if workflow~=1 then promptField:release() end
   end
-  if workflow==6 then
+  if workflow==5 then
     split_stems_controls()
   elseif workflow~=1 then
     transcribe_controls()
@@ -788,6 +850,7 @@ local function controls()
   save_setting('split_model', split_model)
   save_setting('split_stems', split_stems)
   save_setting('split_source_mode', split_source_mode)
+  save_setting('mix_midi_source_mode', mix_midi_source_mode)
   save_setting('split_segment', split_segment)
   save_setting('split_two_stems', split_two_stems)
   save_setting('split_import', split_import)
@@ -819,23 +882,6 @@ local function controls()
       end
       if stems and I.Button(ctx,T('import_stems_here')) then
         local p=r.EnumProjects(-1,''); do_import_stems(p,r.GetCursorPositionEx(p))
-      end
-      if stems and I.Button(ctx,T('transcribe_stems')) then
-        local ok,err=pcall(function()
-          if not stemsDir then error(T('err_no_stems_dir')) end
-          -- Build sources list from stems JSON for transcription workflow 5 (split)
-          local sources_lines={}
-          for stem_name,stem_path in pairs(json_decode(stems)) do
-            sources_lines[#sources_lines+1]=stem_name..'\t'..stem_path..'\t0\t0\t0'
-          end
-          put(folder..'/sources.txt',table.concat(sources_lines,'\n'))
-          put(folder..'/task.txt','full')
-          put(folder..'/budget.txt','8')
-          put(folder..'/transcribe_mode.txt','files')
-          put(folder..'/engine.txt','basic_pitch')
-          workflow=5; selectedFiles={}
-        end)
-        if not ok then message=tostring(err) end
       end
       I.SameLine(ctx)
       if I.Button(ctx,T('show_export')) then
