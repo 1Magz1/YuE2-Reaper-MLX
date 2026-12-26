@@ -40,6 +40,9 @@ local function run()
   local pending,clock,guid= nil,0,0
   local chosenFile=source
   local importedPaths={}
+  local currentProject=1
+  local cursors={[1]=2,[2]=80}
+  local positions={}
   local selection={
     {path=bass,name='Bass item',offset=1.25,length=2.5,pos=8},
     {path=vocals,name='Vocals item',offset=0.5,length=1.75,pos=10},
@@ -52,8 +55,8 @@ local function run()
     time_precise=function() return clock end,
     genGuid=function() guid=guid+1; return tostring(guid) end,
     RecursiveCreateDirectory=function(path) assert(execute('mkdir -p '..shellq(path))) end,
-    EnumProjects=function() return 1 end,
-    GetCursorPositionEx=function() return 2 end,
+    EnumProjects=function() return currentProject end,
+    GetCursorPositionEx=function(project) return cursors[project] end,
     GetUserFileNameForRead=function() return true,chosenFile end,
     PCM_Source_CreateFromFile=function(path) importedPaths[path]=true; return path end,
     GetMediaSourceLength=function() return 10,false end,
@@ -78,11 +81,19 @@ local function run()
     AddMediaItemToTrack=function() return {} end,
     AddTakeToMediaItem=function() return {} end,
     SetMediaItemTake_Source=function() return true end,
+    SetMediaItemInfo_Value=function(_,key,value)
+      if key=='D_POSITION' then
+        positions[#positions+1]={project=currentProject,pos=value}
+      end
+      return true
+    end,
     defer=function(fn) pending=fn end,
   },{__index=function() return function() end end})
   local workflowChoice='Split mix to stems'
   local engineChoice,sourceChoice,activeCombo
   local buttons={}
+  local texts={}
+  local checkboxChoice
   local engineOptions={}
   local workflowOptions={}
   local click,used
@@ -111,7 +122,15 @@ local function run()
       return false
     end,
     Combo=function(_,_,value) return false,value end,
-    Checkbox=function(_,_,value) return false,value end,
+    Checkbox=function(_,label,value)
+      if checkboxChoice and checkboxChoice.label==label then
+        local choice=checkboxChoice.value
+        checkboxChoice=nil
+        return true,choice
+      end
+      return false,value
+    end,
+    TextWrapped=function(_,value) texts[#texts+1]=value end,
     SliderInt=function(_,_,value) return false,value end,
     InputText=function(_,_,value) return false,value end,
     Button=function(_,label)
@@ -124,6 +143,7 @@ local function run()
   local function frame(button)
     click,used=button,false
     buttons={}
+    texts={}
     clock=clock+1
     local fn=assert(pending); pending=nil; fn()
     assert(pending,'UI stopped')
@@ -149,10 +169,17 @@ local function run()
   same(buttons['Import stems here'],true,'manual stem import remains')
   same(buttons['Show export'],true,'show export remains')
   same(#commands,1,'completed split does not launch transcription')
+  same(#positions,0,'split import off overrides global MIDI auto-import')
+  same(buttons['Import here now'],nil,'no unrelated audio/MIDI import button for stems')
   frame('Import stems here')
   same(importedPaths[bass],true,'Unicode and escaped quotes in path')
   same(importedPaths[vocals],true,'Unicode surrogate pair in path')
   same(importedPaths[drums],true,'drums still imported as audio')
+  same(#positions,3,'all stems imported manually')
+  for _,p in ipairs(positions) do
+    same(p.project,1,'manual import current project')
+    same(p.pos,2,'manual import current cursor')
+  end
   same(#commands,1,'import does not launch transcription')
 
   -- The user explicitly changes workflow, chooses a model and an audio file.
@@ -222,6 +249,54 @@ local function run()
   workflowChoice='Split mix to MIDI'
   frame()
   same(buttons['Choose audio file'],nil,'mix item choice restored')
+
+  -- Separator auto-import is independent of the MIDI auto-import setting.
+  workflowChoice='Audio to MIDI'
+  checkboxChoice={label='Auto-import MIDI to original project',value=false}
+  frame()
+  workflowChoice='Split mix to stems'
+  checkboxChoice={label='Import stems into REAPER',value=true}
+  chosenFile=source
+  cursors[1]=12
+  frame('Choose audio file')
+  frame('Split mix to stems')
+  same(#commands,6,'split job with auto-import started')
+  cursors[1]=50
+  write(root..'/requests/6/state.txt',state)
+  frame()
+  same(#positions,6,'auto-import uses the separator checkbox, not MIDI setting')
+  for i=4,6 do
+    same(positions[i].project,1,'auto-import original project')
+    same(positions[i].pos,12,'auto-import captured cursor')
+  end
+  frame()
+  same(#positions,6,'completed result imported only once')
+
+  cursors[1]=25
+  frame('Split mix to stems')
+  same(#commands,7,'next split job started')
+  currentProject=2
+  cursors[2]=80
+  write(root..'/requests/7/state.txt',state)
+  frame()
+  same(#positions,6,'no auto-import into a different project')
+  same(buttons['Import stems here'],true,'manual import after project switch remains')
+  local warned=false
+  for _,value in ipairs(texts) do
+    if value:find('project changed',1,true) then warned=true end
+  end
+  same(warned,true,'project change notice displayed')
+  frame('Import stems here')
+  same(#positions,9,'manual import after project switch')
+  for i=7,9 do
+    same(positions[i].project,2,'explicit manual import current project')
+    same(positions[i].pos,80,'explicit manual import current cursor')
+  end
+
+  frame('Split mix to stems')
+  same(#commands,8,'another split started')
+  finish(8)
+  same(buttons['Import stems here'],nil,'cancelled next job does not expose stale stem results')
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

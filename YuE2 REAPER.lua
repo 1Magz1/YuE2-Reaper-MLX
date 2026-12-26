@@ -137,10 +137,17 @@ local function launch(action, inputs)
   folder, state, message, active = candidate, 'starting', local_message('starting_bridge'), true
   audio, imported, job, fraction, seconds = nil, false, '', -1, ''
   midi, manifest, abc, midiTracks, exportDir = nil, nil, nil, '', nil
+  stems, stemsDir = nil, nil
   startTime = r.time_precise()
   submittedProject = r.EnumProjects(-1, '')
   submittedPos = r.GetCursorPositionEx(submittedProject)
-  requestedAuto = auto and action ~= 'check'
+  -- The separator has its own import checkbox; capture its value at launch
+  -- instead of using the unrelated Audio/MIDI auto-import setting.
+  if action=='split_stems' then
+    requestedAuto=split_import
+  else
+    requestedAuto=auto and action~='check'
+  end
   local command = quote(python) .. ' ' .. quote(bridge) .. ' ' .. quote(folder) .. ' ' .. quote(action)
   local st = quote(folder..'/state.txt')
   local fallback = 'if ! /usr/bin/grep -Eq "^(state=(done|checked|failed|cancelled|error))$" ' .. st .. ' 2>/dev/null; then printf \'state=error\\nmessage=%s\\n\' ' .. quote(T('bridge_stopped')) .. ' > ' .. st .. '; fi'
@@ -400,6 +407,8 @@ local function do_import_stems(project,pos)
   r.UpdateArrange()
   r.Undo_EndBlock2(project,success and 'Import YuE2 stems' or 'YuE2 stem import failed',-1)
   if not success then message=tostring(err); return false end
+  imported=true
+  message=local_message('stems_imported')
   return true
 end
 
@@ -431,15 +440,19 @@ local function poll()
   if state=='done' then
     audio, seconds=values.audio, values.seconds or ''
     midi, manifest, abc, midiTracks,exportDir=values.midi, values.notes, values.abc, values.tracks or '',values.export_dir
+    active=false
     if values.stems_json and values.stems_json~='' then
       stems=values.stems_json; stemsDir=values.export_dir
-      if split_import then
-        local p=r.EnumProjects(-1,'')
-        do_import_stems(p,r.GetCursorPositionEx(p))
+      if requestedAuto then
+        if r.EnumProjects(-1,'')==submittedProject then
+          local resultMessage=message_text()
+          do_import_stems(submittedProject,submittedPos)
+          message=message_text()..' | '..resultMessage
+        else
+          message=local_message('err_export_project_changed')
+        end
       end
-    end
-    active=false
-    if requestedAuto and r.EnumProjects(-1, '')==submittedProject then
+    elseif requestedAuto and r.EnumProjects(-1, '')==submittedProject then
       local resultMessage=message_text()
       do_import(submittedProject, submittedPos)
       message=message_text()..' | '..resultMessage
@@ -877,7 +890,7 @@ local function controls()
       if audio then I.TextWrapped(ctx, T('flac_ready',{seconds=seconds})) end
       if manifest then I.TextWrapped(ctx, T('midi_ready',{tracks=midiTracks})) end
       if stems then I.TextWrapped(ctx, T('split_done',{stems=stems})) end
-      if I.Button(ctx,T(imported and 'import_another_copy' or 'import_here_now')) then
+      if (audio or manifest) and I.Button(ctx,T(imported and 'import_another_copy' or 'import_here_now')) then
         local p=r.EnumProjects(-1,''); do_import(p,r.GetCursorPositionEx(p))
       end
       if stems and I.Button(ctx,T('import_stems_here')) then
