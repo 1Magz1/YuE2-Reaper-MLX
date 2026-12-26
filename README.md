@@ -54,6 +54,17 @@ Workflow:
 Скачивает дополнительные веса SheetSage2 + MERT через официальный
 scripts/setup.py --with-cover (около 2.7 ГБ). Уже скачанные веса
 не переустанавливаются. Можно использовать модель, установленную ранее.
+
+Для установки только Basic Pitch (без обновления Studio, весов SheetSage2
+и интерфейса REAPER) закрой REAPER и выполни:
+
+    /bin/bash Install_Basic_Pitch.command
+
+Установщик создаёт отдельное окружение Python 3.10 в
+~/Library/Application Support/YuE2 REAPER/basic_pitch_env, устанавливает
+Basic Pitch 0.4.0 и проверяет импорт пакета и наличие модели. Обновляются
+только адаптер Basic Pitch и его локализация с резервной копией старых файлов.
+
 Для независимого окружения разделителя, если нужно Split mix:
 
     /bin/bash Install_Separator.command

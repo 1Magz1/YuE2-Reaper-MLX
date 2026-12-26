@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+SRC="$(cd "$(dirname "$0")" && pwd)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export MLX_ENABLE_TF32=0
 ROOT="$HOME/Library/Application Support/YuE2 REAPER"
@@ -11,7 +12,7 @@ echo "Finish Studio jobs before proceeding. Existing models are kept."
 read -r -p "Press Enter to continue... " _
 cd "$STUDIO"
 "$STUDIO/.venv/bin/python" scripts/setup.py --with-cover
-echo "Installing Basic Pitch (Spotify CPU audio-to-MIDI) into Studio venv..."
-"$STUDIO/.venv/bin/pip" install --quiet "basic-pitch" || { echo "basic-pitch install failed (check Internet)."; exit 1; }
+echo "Installing Basic Pitch in a separate environment..."
+/bin/bash "$SRC/Install_Basic_Pitch.command"
 echo "Transcription setup completed. Do not reinstall Studio."
 read -r -p "Press Enter to close... " _ || true

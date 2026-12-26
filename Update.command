@@ -32,5 +32,6 @@ PY
 echo "Done. Restart REAPER and run the existing YuE2 REAPER action."
 echo "Existing Studio and ReaImGui unchanged."
 echo "Install transcription weights (if not installed): /bin/bash Install_Transcription.command"
+echo "Optional Basic Pitch: /bin/bash Install_Basic_Pitch.command"
 echo "Optional automatic mix separation: /bin/bash Install_Separator.command"
 read -r -p "Press Enter to close..." _ || true

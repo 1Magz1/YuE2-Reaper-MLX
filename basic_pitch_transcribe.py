@@ -1,8 +1,8 @@
 """Optional Basic Pitch (Spotify) audio-to-MIDI transcription.
 
 Lightweight, CPU-friendly polyphonic transcription. Works well on isolated
-stems (vocals, bass, piano, guitar) and monophonic lines. Falls back to the
-SheetSage2 pipeline when Basic Pitch is not installed.
+stems (vocals, bass, piano, guitar) and monophonic lines. Uses its own Python
+environment rather than modifying the Studio environment.
 """
 from __future__ import annotations
 
@@ -14,19 +14,21 @@ from pathlib import Path
 
 import localization
 
-MODEL_NAME = "ICASSP_2022"
+def basic_pitch_python():
+    """The installer places the environment next to this installed module."""
+    python = Path(__file__).resolve().parent / "basic_pitch_env" / "bin" / "python"
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError(localization.t("basic_pitch_missing"))
+    return str(python)
 
 
 def is_available(env):
-    """Return True if basic-pitch is importable and ffmpeg exists."""
-    python = shutil.which("python3", path=env.get("PATH", "")) or shutil.which("python", path=env.get("PATH", ""))
-    if not python:
-        return False
+    """Return True only if the dedicated Python can import Basic Pitch."""
     try:
-        subprocess.run([python, "-c", "import basic_pitch; print('ok')"],
-                       capture_output=True, text=True, timeout=30, env=env)
+        subprocess.run([basic_pitch_python(), "-c", "from basic_pitch.inference import predict"],
+                       capture_output=True, text=True, timeout=30, env=env, check=True)
         return True
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
 
 
@@ -47,9 +49,7 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
 
     Returns the Path to the produced MIDI file, or raises RuntimeError.
     """
-    python = shutil.which("python3", path=env.get("PATH", "")) or shutil.which("python", path=env.get("PATH", ""))
-    if not python:
-        raise RuntimeError(localization.t("tool_missing", name="python3"))
+    python = basic_pitch_python()
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -59,11 +59,9 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
         "from pathlib import Path\n"
         "from basic_pitch.inference import predict\n"
         "from basic_pitch import ICASSP_2022_MODEL_PATH\n"
-        "from basic_pitch.note_creation import model_output_to_notes\n"
-        "import pretty_midi\n"
         "audio = sys.argv[1]; out_dir = sys.argv[2]\n"
         "onset_thresh = float(sys.argv[3]); frame_thresh = float(sys.argv[4])\n"
-        "min_note_len = int(sys.argv[5])\n"
+        "min_note_len = float(sys.argv[5])\n"
         "melodia = sys.argv[6] == 'true'\n"
         "pitch_bends = sys.argv[7] == 'true'\n"
         "multiple_pb = sys.argv[8] == 'true'\n"
@@ -74,9 +72,12 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
         "    audio, model_or_model_path=ICASSP_2022_MODEL_PATH,\n"
         "    onset_threshold=onset_thresh, frame_threshold=frame_thresh,\n"
         "    minimum_note_length=min_note_len, melodia_trick=melodia,\n"
-        "    include_pitch_bends=pitch_bends, multiple_pitch_bends=multiple_pb,\n"
-        "    min_frequency=min_freq, max_frequency=max_freq,\n"
+        "    multiple_pitch_bends=pitch_bends and multiple_pb,\n"
+        "    minimum_frequency=min_freq, maximum_frequency=max_freq,\n"
         "    midi_tempo=midi_tempo)\n"
+        "if not pitch_bends:\n"
+        "    for instrument in midi_data.instruments:\n"
+        "        instrument.pitch_bends.clear()\n"
         "midi_path = Path(out_dir) / 'basic_pitch.mid'\n"
         "midi_data.write(str(midi_path))\n"
         "print(json.dumps({'notes': len(note_events), 'midi': str(midi_path)}))\n"
@@ -99,8 +100,8 @@ def transcribe_with_basic_pitch(audio_path, output_dir, env,
             str(min_freq if min_freq is not None else "None"),
             str(max_freq if max_freq is not None else "None"),
         ]
-        log_path = Path(tempfile.gettempdir()) / "basic_pitch.log"
-        with log_path.open("ab") as log:
+        log_path = output_dir / "basic_pitch.log"
+        with log_path.open("w") as log:
             p = subprocess.run(args, capture_output=False, stdout=log, stderr=log,
                                env=env, timeout=3600)
         if p.returncode != 0:

@@ -395,13 +395,57 @@ local function poll()
   elseif state=='error' or state=='failed' or state=='cancelled' or state=='checked' then active=false end
 end
 
+-- One font for select labels AND the select text itself, so both render at
+-- the same size: the base UI font size (labels are no longer enlarged).
+-- Created lazily once; combos also use a tighter FramePadding than the
+-- global (12,9) one, which exists mainly for the bigger titlebar buttons.
+local selectLabelFont
+local function ensure_select_font()
+  if not selectLabelFont then
+    pcall(function()
+      local f = I.CreateFont('sans-serif', I.GetFontSize(ctx))
+      if f then I.Attach(ctx, f); selectLabelFont = f end
+    end)
+  end
+end
+local function select_label(text)
+  ensure_select_font()
+  if selectLabelFont and pcall(function() I.PushFont(ctx, selectLabelFont) end) then
+    I.Text(ctx, text)
+    pcall(function() I.PopFont(ctx) end)
+  else
+    I.Text(ctx, text)
+  end
+end
+local function combo_font_push()
+  if not selectLabelFont then return false end
+  return pcall(function() I.PushFont(ctx, selectLabelFont) end)
+end
+local function combo_font_pop(pushed)
+  if pushed then pcall(function() I.PopFont(ctx) end) end
+end
+local function combo_pad_push()
+  return pcall(function() I.PushStyleVar(ctx, I.StyleVar_FramePadding, 10, 4) end)
+end
+local function combo_pad_pop(pushed)
+  if pushed then pcall(function() I.PopStyleVar(ctx, 1) end) end
+end
+
+-- Label above the select: visible text first, then the combo with its inline
+-- label hidden via the '##' id prefix (label text doubles as the unique id).
+-- The combo text uses the same font as the label.
 local function combo(label, options, selected)
-  if I.BeginCombo(ctx,label,options[selected]) then
+  select_label(label)
+  local pad = combo_pad_push()
+  local font = combo_font_push()
+  if I.BeginCombo(ctx,'##'..label,options[selected]) then
     for i,name in ipairs(options) do
       if I.Selectable(ctx,name,i==selected) then selected=i end
     end
     I.EndCombo(ctx)
   end
+  combo_font_pop(font)
+  combo_pad_pop(pad)
   return selected
 end
 
@@ -464,7 +508,12 @@ local function split_stems_controls()
   I.TextWrapped(ctx,T('hint_split_stems'))
   local sourceModes={T('split_source_item'),T('split_source_file')}
   local sourceItems=table.concat(sourceModes,'\0')..'\0'
-  changed,split_source_mode=I.Combo(ctx,T('split_source'),split_source_mode-1,sourceItems,#sourceModes)
+  select_label(T('split_source'))
+  local pad1=combo_pad_push()
+  local font1=combo_font_push()
+  changed,split_source_mode=I.Combo(ctx,'##split_source',split_source_mode-1,sourceItems,#sourceModes)
+  combo_font_pop(font1)
+  combo_pad_pop(pad1)
   split_source_mode=split_source_mode+1
   if split_source_mode==1 then
     -- Режим: выбранный элемент в REAPER
@@ -493,7 +542,12 @@ local function split_stems_controls()
   I.Separator(ctx)
   local models={}
   for _,m in ipairs(split_models) do models[#models+1]=m end
-  changed,split_model=I.Combo(ctx,T('split_model'),split_model-1,table.concat(models,'\0')..'\0',#models)
+  select_label(T('split_model'))
+  local pad2=combo_pad_push()
+  local font2=combo_font_push()
+  changed,split_model=I.Combo(ctx,'##split_model',split_model-1,table.concat(models,'\0')..'\0',#models)
+  combo_font_pop(font2)
+  combo_pad_pop(pad2)
   split_model=split_model+1
   local n_stems_opts={}
   for _,n in ipairs(split_stems_keys) do n_stems_opts[#n_stems_opts+1]=tostring(n) end
@@ -501,7 +555,12 @@ local function split_stems_controls()
   for i,v in ipairs(split_stems_keys) do
     if v==split_stems then split_stems_pos=i; break end
   end
-  changed,split_stems_pos=I.Combo(ctx,T('split_stems'),split_stems_pos-1,table.concat(n_stems_opts,'\0')..'\0',#n_stems_opts)
+  select_label(T('split_stems'))
+  local pad3=combo_pad_push()
+  local font3=combo_font_push()
+  changed,split_stems_pos=I.Combo(ctx,'##split_stems',split_stems_pos-1,table.concat(n_stems_opts,'\0')..'\0',#n_stems_opts)
+  combo_font_pop(font3)
+  combo_pad_pop(pad3)
   split_stems=split_stems_keys[split_stems_pos+1]
   changed,split_segment=I.SliderInt(ctx,T('split_segment'),split_segment,1,30)
   if split_models[split_model]=='htdemucs_6s' and split_stems==4 then
@@ -516,7 +575,12 @@ local function split_stems_controls()
     for i,v in ipairs(two_opts) do
       if v==split_two_stems then two_pos=i; break end
     end
-    changed,two_pos=I.Combo(ctx,T('split_two_stems'),two_pos-1,table.concat(two_opts,'\0')..'\0',#two_opts)
+    select_label(T('split_two_stems'))
+    local pad4=combo_pad_push()
+    local font4=combo_font_push()
+    changed,two_pos=I.Combo(ctx,'##split_two_stems',two_pos-1,table.concat(two_opts,'\0')..'\0',#two_opts)
+    combo_font_pop(font4)
+    combo_pad_pop(pad4)
     split_two_stems=two_opts[two_pos]
   end
   changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
@@ -596,8 +660,32 @@ local function transcribe_controls()
   end
 end
 
+-- Bigger header title via a dedicated font. The script binds ReaImGui API
+-- 0.9.3, where the size lives in CreateFont(family, size) and PushFont takes
+-- only (ctx, font). The 3-arg PushFont(ctx, nil, size) form is API 0.10+ and
+-- raises 'expected 2 arguments maximum' on the 0.9.3 shim. Font creation is
+-- attempted exactly once; PopFont always follows a successful PushFont so the
+-- font stack stays balanced. Any failure degrades to plain text.
+local headerFont, headerFontTried
+local function bigTitle(text, size)
+  if not headerFontTried then
+    headerFontTried = true
+    pcall(function()
+      local font = I.CreateFont('sans-serif', size)
+      if font then I.Attach(ctx, font); headerFont = font end
+    end)
+  end
+  if headerFont and pcall(function() I.PushFont(ctx, headerFont) end) then
+    pcall(function() I.Text(ctx, text) end)
+    pcall(function() I.PopFont(ctx) end)
+    return
+  end
+  I.Text(ctx, text)
+end
+
 local function controls()
-  I.Text(ctx, 'YuE2 STUDIO / MLX LOCAL  v0.3')
+  bigTitle('YuE2 STUDIO / MLX LOCAL  v0.3', 24)
+  I.Dummy(ctx, 0, 4)
   I.TextWrapped(ctx, T('subtitle'))
   local newLanguage=combo(T('language'),languageNames,languageIndex)
   if newLanguage~=languageIndex then
@@ -765,16 +853,62 @@ local function controls()
 end
 
 local first=true
+local windowWidth, windowHeight = 820, 920
+-- Collapse/expand fix. ReaImGui leak: while collapsed, REAPER resizes the
+-- native window to the titlebar and that shrunken size (e.g. 619x33) gets
+-- saved into the ImGui ini; expanding then restores the 33px height, so the
+-- window looks unexpandable. IsWindowCollapsed was removed from ReaImGui, so
+-- we track state via Begin's visible flag instead: while collapsed Begin
+-- returns false. The last good size is remembered while expanded; when the
+-- window becomes visible again (expanded, or loaded collapsed from the ini),
+-- the remembered size is forced back with SetNextWindowSize(Cond_Always).
+local collapsedSeen, restoreNext = false, false
 local function loop()
   local success, err=xpcall(function()
     poll()
-    if first then I.SetNextWindowSize(ctx,650,920,I.Cond_FirstUseEver); first=false end
+    if first or restoreNext then
+      I.SetNextWindowSize(ctx,windowWidth,windowHeight,restoreNext and I.Cond_Always or I.Cond_FirstUseEver)
+      restoreNext=false; first=false
+    end
+    -- Bigger titlebar buttons: taller frame padding grows the whole title bar,
+    -- which is how ImGui sizes its close/collapse buttons (no per-button API).
+    -- Rounded corners: WindowRounding for the window itself, FrameRounding for
+    -- framed widgets (InputText, Combo/select, Button, SliderInt...),
+    -- ChildRounding/PopupRounding for child windows and combo popups.
+    -- PushStyleVar is called once per frame outside Begin/End; each push is
+    -- pcall-guarded and counted so PopStyleVar pops exactly what was pushed.
+    local styleVarsPushed = 0
+    for _, sv in ipairs({
+      { 'StyleVar_FramePadding',    12, 9 },
+      { 'StyleVar_WindowRounding',  10 },
+      { 'StyleVar_FrameRounding',   6 },
+      { 'StyleVar_ChildRounding',   8 },
+      { 'StyleVar_PopupRounding',   6 },
+    }) do
+      local ok = pcall(function()
+        if sv[3] then I.PushStyleVar(ctx, I[sv[1]], sv[2], sv[3])
+        else I.PushStyleVar(ctx, I[sv[1]], sv[2]) end
+      end)
+      if ok then styleVarsPushed = styleVarsPushed + 1 end
+    end
     local visible, open=I.Begin(ctx,'YuE2 REAPER MLX',true)
     if visible then
       local okDraw, errDraw=xpcall(controls,debug.traceback)
+      if collapsedSeen then
+        collapsedSeen=false
+        restoreNext=true -- just expanded: force the remembered size back
+      else
+        local w, h = I.GetWindowSize(ctx)
+        if w and h and w > 0 and h > 0 then
+          windowWidth, windowHeight = w, h
+        end
+      end
       I.End(ctx)
+      if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
       if not okDraw then error(errDraw) end
     else
+      if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
+      if open then collapsedSeen=true end
       promptField:release()
     end
     if open then r.defer(loop) end

@@ -48,8 +48,8 @@ cp "$SRC/stem_separation.py" "$ROOT/stem_separation.py"
 cp "$SRC/basic_pitch_transcribe.py" "$ROOT/basic_pitch_transcribe.py"
 cp "$SRC/YuE2 REAPER.lua" "$REAPER_DIR/Scripts/YuE2 REAPER/YuE2 REAPER.lua"
 echo
-echo "Installing Basic Pitch (Spotify CPU audio-to-MIDI) into Studio venv..."
-"$STUDIO/.venv/bin/pip" install --quiet "basic-pitch" || { echo "basic-pitch install failed (check Internet)."; exit 1; }
+echo "Installing Basic Pitch in a separate environment..."
+/bin/bash "$SRC/Install_Basic_Pitch.command"
 echo
 echo "Installed. In REAPER install ReaImGui through ReaPack, restart, then:"
 echo "Actions > Show action list > New action > Load ReaScript"
