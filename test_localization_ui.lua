@@ -78,6 +78,7 @@ end
 
   local deferred=nil
   local mbCalls={}
+  local confirmationReply,confirmationMessage=7,nil
   local clock=100
   local nextGuid='0123456789abcdef0123456789abcdef'
   local coverFile=fakeHome..'/cover demo.wav'
@@ -88,6 +89,7 @@ end
     GetExtState=getExt,
     SetExtState=setExt,
     MB=function(msg,title,kind)
+      if kind==4 then confirmationMessage=msg; return confirmationReply end
       mbCalls[#mbCalls+1]={msg=msg,title=title,kind=kind}
       return 0
     end,
@@ -140,7 +142,7 @@ end
     Text=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
     TextWrapped=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
     SetClipboardText=function(_,text) ui.clipboard=text end,
-    Separator=function() end,
+    Separator=function() ui.renderOrder[#ui.renderOrder+1]='separator' end,
     SameLine=function() end,
     BeginDisabled=function() ui.disabledDepth=(ui.disabledDepth or 0)+1 end,
     EndDisabled=function() truthy(ui.disabledDepth>0,'disabled stack balanced'); ui.disabledDepth=ui.disabledDepth-1 end,
@@ -150,6 +152,7 @@ end
       if id then
         preview=preview:gsub('  ▾$','')
         ui.lastButton=id
+        ui.renderOrder[#ui.renderOrder+1]=id
         local cell=ui.tableStack[#ui.tableStack]
         ui.combos[#ui.combos+1]={label=id,preview=preview,height=h,tableId=cell and cell.id,cell=cell and cell.cell}
         return ui.select[id]~=nil
@@ -157,6 +160,7 @@ end
       local action=label:match('###action_(.+)$')
       if action then label=action end
       ui.lastButton=label
+      ui.renderOrder[#ui.renderOrder+1]=label
       ui.buttons[#ui.buttons+1]=label
       if h==36 then ui.primaryButtons[#ui.primaryButtons+1]={label=label,width=w,height=h,disabled=(ui.disabledDepth or 0)>0,color=ui.colors[3]} end
       if ui.clickButton==label and (ui.disabledDepth or 0)==0 then ui.clickButton=nil; ui.clickConsumed=true; return true end
@@ -227,7 +231,7 @@ end
       end
       return false,value
     end,
-    ProgressBar=function() end,
+    ProgressBar=function(_,fraction,w,h,label) ui.progressLabel=label end,
     GetContentRegionAvail=function()
       local t=ui.tableStack[#ui.tableStack]
       return t and t.width/t.count or ui.width-24
@@ -283,7 +287,7 @@ end
   end
   local function frame()
     ui.labels={}; ui.buttons={}; ui.combos={}; ui.sliders={}; ui.inputs={}; ui.checks={}
-    ui.tables={}; ui.colors={}
+    ui.tables={}; ui.colors={}; ui.renderOrder={}; ui.progressLabel=nil
     ui.alignedLabels=0
     ui.drawLines={}
     ui.primaryButtons={}
@@ -320,8 +324,8 @@ end
   truthy(hasLabel('Status: idle'),'English idle status')
   truthy(hasLabel('Check / start Studio to begin.'),'English initial message')
   truthy(hasButton('Check / start Studio'),'English check button')
-  truthy(hasButton('Open Studio in browser'),'English Studio button')
-  truthy(hasButton('Open generated tracks folder'),'English tracks folder button')
+  truthy(hasButton('Studio in browser'),'English Studio button')
+  truthy(hasButton('Tracks folder'),'English tracks folder button')
   truthy(hasButton('Generate'),'English generate button')
   truthy(hasButton('Recover / monitor job'),'English recover button')
   same(combo('Language').preview,'English','English language preview')
@@ -336,7 +340,7 @@ end
   same(arrow[1][1],303,'arrow at right end of field')
   same(arrow[1][3],307,'arrow center near right edge')
   truthy(arrow[1][4]>arrow[1][2],'arrow points down')
-  for _,label in ipairs({'Check / start Studio','Open Studio in browser','Open generated tracks folder','Generate','Recover / monitor job'}) do
+  for _,label in ipairs({'Check / start Studio','Studio in browser','Tracks folder','Generate','Recover / monitor job'}) do
     truthy(ui.drawLines[label] and #ui.drawLines[label]>0,'vector icon for '..label)
   end
   local iconRight=0
@@ -496,6 +500,7 @@ end
   ui.clickButton='Copy status'
   frame()
   same(ui.clipboard,'Status: running\nStage 42%\nJob: test-job\nRequest: 0123456789abcdef0123456789abcdef\nProcessing fixture','copy complete English diagnostics')
+  same(ui.progressLabel,'42%','English progress bar displays only the percentage')
   truthy(hasButton('Copy message'),'normal progress offers copy message')
   truthy(not hasButton('Copy error'),'normal progress is not an error')
   ui.clickButton='Copy message'
@@ -508,6 +513,7 @@ end
   dofile('YuE2 REAPER.lua')
   same(#mbCalls,0,'reload should not show errors')
   frame()
+  same(ui.progressLabel,'42%','Russian progress bar displays only the percentage')
   truthy(hasLabel('Статус: выполняется'),'reloaded request is monitored')
   truthy(hasLabel(loc.t('ru','resumed_request')),'Russian restored-request hint')
   truthy(hasButton('Отменить задание'),'reloaded request can be cancelled')
@@ -696,6 +702,96 @@ end
   same(extState.hum_melody,'2','Hum mode persisted')
   same(extState.cover_task,'2','Cover task unchanged')
   same(extState.cover_mode,'2','Cover mode unchanged')
+
+  -- A real recipe-shaped cache, refreshed by a successful read-only request.
+  writeFile(root..'/requests/humitem/state.txt','state=cancelled\n')
+  clock=clock+1; frame()
+  ui.select={['Сценарий']=loc.t('ru','wf_create')}; frame()
+  nextGuid='umscatalog'
+  ui.clickButton=loc.t('ru','ums_catalogue'); frame()
+  truthy(capturedCommands[#capturedCommands]:find("'ums_catalogue'",1,true),'catalog refresh action')
+  writeFile(root..'/ums_profiles.tsv',
+    'hotstep\tflash-q4\tace_music\tACE Music V1 Flash\tHOT-Step\tQ4\t1\t1\t0\n'..
+    'audio.cpp\tflash-q8\tace_music\tACE Music V1 Flash\taudio.cpp\tQ8\t0\t1\t1073741824\n')
+  writeFile(root..'/requests/umscatalog/state.txt','state=done\nmessage=OK\nums_catalogue=1\n')
+  clock=clock+1; frame()
+  same(combo(loc.t('ru','ums_model')).preview,'YuE2 (MLX)','legacy generation stays default')
+  ui.select={[loc.t('ru','ums_model')]='ACE Music V1 Flash'}; frame()
+  same(extState.ums_selected,'hotstep/flash-q4','selected exact UMS pair')
+  truthy(hasLabel(loc.t('ru','ums_installed')),'installed state from snapshot')
+  ui.select={[loc.t('ru','ums_variant')]='audio.cpp / Q8'}; frame()
+  same(extState.ums_selected,'audio.cpp/flash-q8','variant selection persisted by stable IDs')
+  truthy(hasLabel(loc.t('ru','ums_not_installed')),'missing weights status')
+  truthy(hasLabel('1.00'),'missing download size')
+  local commandsBefore=#capturedCommands
+  ui.clickButton=loc.t('ru','generate'); frame()
+  same(#capturedCommands,commandsBefore,'UMS selection cannot silently generate with MLX')
+  dofile('YuE2 REAPER.lua'); frame()
+  same(combo(loc.t('ru','ums_model')).preview,'ACE Music V1 Flash','model restored on reopen')
+  same(combo(loc.t('ru','ums_variant')).preview,'audio.cpp / Q8','variant restored on reopen')
+
+  truthy(hasButton(loc.t('ru','ums_download')),'download is available for missing weights')
+  local function check_model_toolbar_order()
+    local positions={}
+    for index,label in ipairs(ui.renderOrder) do
+      if label~='separator' then positions[label]=index end
+    end
+    local model,variant,download,workflow=positions[loc.t('ru','ums_model')],
+      positions[loc.t('ru','ums_variant')],positions[loc.t('ru','ums_download')],positions[loc.t('ru','workflow')]
+    truthy(positions[loc.t('ru','open_tracks_folder')]<model,'model below toolbar')
+    local topDivider=false
+    for index=positions[loc.t('ru','open_tracks_folder')]+1,model-1 do
+      if ui.renderOrder[index]=='separator' then topDivider=true end
+    end
+    truthy(topDivider,'divider between toolbar and model manager')
+    truthy(model<variant and variant<download and download<workflow,'model, variant, download before workflow')
+    local divider=false
+    for index=download+1,workflow-1 do if ui.renderOrder[index]=='separator' then divider=true end end
+    truthy(divider,'divider between model manager and workflow')
+  end
+  check_model_toolbar_order()
+  ui.select={[loc.t('ru','workflow')]=loc.t('ru','wf_stems')}; frame()
+  check_model_toolbar_order()
+  ui.select={[loc.t('ru','workflow')]=loc.t('ru','wf_create')}; frame()
+  check_model_toolbar_order()
+  commandsBefore=#capturedCommands
+  ui.clickButton=loc.t('ru','ums_download'); frame()
+  same(#capturedCommands,commandsBefore,'declining install does not launch worker')
+  truthy(confirmationMessage:find('1.00',1,true),'confirmation includes download size')
+  confirmationReply=6
+  nextGuid='umsinstall'
+  ui.clickButton=loc.t('ru','ums_download'); frame()
+  same(#capturedCommands,commandsBefore+1,'confirmed install launches one worker')
+  local installRequest=root..'/requests/umsinstall'
+  same(readFile(installRequest..'/ums_engine.txt'),'audio.cpp','download exact selected engine')
+  same(readFile(installRequest..'/ums_model.txt'),'flash-q8','download exact selected model')
+  truthy(capturedCommands[#capturedCommands]:find("'ums_install'",1,true),'download action')
+  writeFile(installRequest..'/state.txt','state=running\nmessage=Downloading\nfraction=0.25\n')
+  clock=clock+1; frame()
+  truthy(hasLabel('25%') or hasLabel('Downloading'),'download status shown')
+  same(ui.primaryButtons[1].label,loc.t('ru','cancel_job'),'download can be cancelled')
+  ui.clickButton=loc.t('ru','cancel_job'); frame()
+  same(readFile(installRequest..'/cancel'),'1','download receives cancel marker')
+  writeFile(installRequest..'/state.txt','state=cancelled\nmessage=Cancelled\nums_catalogue=1\n')
+  clock=clock+1; frame()
+  truthy(hasButton(loc.t('ru','ums_download')),'cancelled model can be retried')
+  ui.select={[loc.t('ru','ums_model')]='YuE2 (MLX)'}; frame()
+  same(extState.ums_selected,'mlx','explicit return to legacy')
+
+  -- The extended catalogue is view-only until classic install routes are connected.
+  writeFile(root..'/ums_profiles.tsv',
+    'hotstep\tflash-q4\tace_music\tACE Music V1 Flash\tHOT-Step\tQ4\t1\t1\t0\n'..
+    'acestep-cpp\tturbo-q8\tace_step\tACE-Step\tACE-Step native\tTurbo Q8\t1\t1\t0\tcatalogue\n'..
+    'audio.cpp\tstable_audio\tstable_audio\tStable Audio 3\taudio.cpp\tSmall Music\t0\t1\t1073741824\tcatalogue\n')
+  dofile('YuE2 REAPER.lua'); frame()
+  ui.select={[loc.t('ru','ums_model')]='ACE-Step'}; frame()
+  same(extState.ums_selected,'acestep-cpp/turbo-q8','classic installed model selection')
+  truthy(hasLabel(loc.t('ru','ums_installed')),'classic installed status')
+  ui.select={[loc.t('ru','ums_model')]='Stable Audio 3'}; frame()
+  same(extState.ums_selected,'audio.cpp/stable_audio','classic missing model selection')
+  truthy(hasLabel(loc.t('ru','ums_not_ready')),'classic missing status')
+  truthy(hasLabel(loc.t('ru','ums_classic_pending')),'classic route limitation visible')
+  truthy(not hasButton(loc.t('ru','ums_download')),'no unsafe classic recipe install')
 end
 
 local ok,err=xpcall(runTests,debug.traceback)

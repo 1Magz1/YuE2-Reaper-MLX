@@ -273,6 +273,29 @@ mix_midi_source_mode = load_setting('mix_midi_source_mode','2')=='1' and 1 or 2
 split_segment = load_int('split_segment',7,1,30)
 split_two_stems = load_setting('split_two_stems', 'vocals')
 split_import = load_setting('split_import', 'true') == 'true'
+-- The native UMS catalogue is a snapshot; the legacy MLX backend is independent.
+-- Persist a stable engine/model pair, never a transient list index.
+local umsSelected=load_setting('ums_selected','mlx')
+local umsProfiles={}
+local function load_ums_profiles()
+  local raw=get(root..'/ums_profiles.tsv')
+  local rows={}
+  if raw then
+    for line in raw:gmatch('[^\r\n]+') do
+      local catalogueOnly=line:match('\tcatalogue$')~=nil
+      local record=line:gsub('\tcatalogue$','')
+      local e,m,f,t,et,v,ready,installable,bytes=record:match(
+        '^([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([^\t]+)\t([01])\t([01])\t(-?%d+)$')
+      if e and m and f then
+        rows[#rows+1]={key=e..'/'..m, family=f, title=t, engine=et, variant=v,
+          ready=ready=='1',installable=installable=='1',bytes=tonumber(bytes),catalogueOnly=catalogueOnly}
+      end
+    end
+  end
+  umsProfiles=rows
+end
+load_ums_profiles()
+
 local lastPoll, startTime = 0, 0
 local resumedRequest=false
 -- Reattach only to our own last unfinished request, not to a new worker.
@@ -309,7 +332,7 @@ local function launch(action, inputs)
   if action=='split_stems' then
     requestedAuto=split_import
   else
-    requestedAuto=auto and action~='check'
+    requestedAuto=auto and action~='check' and action~='ums_catalogue' and action~='ums_install'
   end
   local command = quote(python) .. ' ' .. quote(bridge) .. ' ' .. quote(folder) .. ' ' .. quote(action)
   local st = quote(folder..'/state.txt')
@@ -620,6 +643,7 @@ local function poll()
     message=message .. T('checked_suffix',{low=low, budget=values.budget or '?', api=values.version or '?'})
     if values.fake=='True' then message=message .. T('fake_suffix') end
   end
+  if values.ums_catalogue=='1' then load_ums_profiles() end
   if state=='done' then
     audio, seconds=values.audio, values.seconds or ''
     midi, manifest, abc, midiTracks,exportDir=values.midi, values.notes, values.abc, values.tracks or '',values.export_dir
@@ -1085,6 +1109,7 @@ local function controls()
   end
   if not active then
     toolbar_button(T('check_start_studio'),'power',function() launch('check') end)
+    toolbar_button(T('ums_catalogue'),'reset',function() launch('ums_catalogue') end)
   end
   toolbar_button(T('open_studio_browser'),'globe',function() os.execute('/usr/bin/open http://127.0.0.1:8765/ &') end)
   toolbar_button(T('open_tracks_folder'),'folder',function()
@@ -1097,6 +1122,82 @@ local function controls()
   I.Separator(ctx)
   local disabled = active
   if disabled then I.BeginDisabled(ctx) end
+  do
+    local groups={{id='mlx',title='YuE2 (MLX)',profiles={}}}
+    local byFamily={}
+    local selectedGroup=1
+    for _,profile in ipairs(umsProfiles) do
+      local group=byFamily[profile.family]
+      if not group then
+        group={id=profile.family,title=profile.title,profiles={},index=#groups+1}
+        groups[#groups+1]=group; byFamily[profile.family]=group
+      end
+      group.profiles[#group.profiles+1]=profile
+      if profile.key==umsSelected then selectedGroup=group.index end
+    end
+    if umsSelected~='mlx' and selectedGroup==1 then
+      groups[#groups+1]={id='missing',title=T('ums_selection_missing'),profiles={}}
+      selectedGroup=#groups
+    end
+    local function choose_model()
+      local names={}
+      for i,group in ipairs(groups) do names[i]=group.title end
+      local choice=combo(T('ums_model'),names,selectedGroup)
+      if choice~=selectedGroup then
+        selectedGroup=choice
+        local group=groups[choice]
+        if group.id=='mlx' then umsSelected='mlx'
+        elseif group.profiles[1] then umsSelected=group.profiles[1].key end
+        save_setting('ums_selected',umsSelected)
+      end
+    end
+    local function choose_variant()
+      local profiles=groups[selectedGroup].profiles
+      if #profiles==0 then return end
+      local names,selected={},1
+      for i,profile in ipairs(profiles) do
+        names[i]=profile.engine..' / '..profile.variant
+        if profile.key==umsSelected then selected=i end
+      end
+      local choice=combo(T('ums_variant'),names,selected)
+      umsSelected=profiles[choice].key
+      save_setting('ums_selected',umsSelected)
+    end
+    -- Keep the same row geometry even when the legacy model has no variant.
+    layout('ums_model_selectors',2,230,{choose_model,choose_variant})
+    if umsSelected~='mlx' then
+      local profile
+      for _,row in ipairs(umsProfiles) do if row.key==umsSelected then profile=row; break end end
+      if profile then
+        local status=profile.ready and T('ums_installed') or
+          (profile.catalogueOnly and T('ums_not_ready') or
+          (profile.installable and T('ums_not_installed') or T('ums_unavailable')))
+        if not profile.ready and profile.bytes and profile.bytes>=0 then
+          status=status..' | '..T('ums_download_size',{size=string.format('%.2f',profile.bytes/1073741824)})
+        end
+        I.TextWrapped(ctx,status)
+        if profile.catalogueOnly then
+          I.TextWrapped(ctx,T('ums_classic_pending'))
+        end
+        if not active and not profile.catalogueOnly and not profile.ready and profile.installable then
+          if icon_button(T('ums_download'),'import') then
+            local confirmation=T('ums_download_confirm',{model=profile.title,
+              variant=profile.engine..' / '..profile.variant})
+            if profile.bytes and profile.bytes>=0 then
+              confirmation=confirmation..'\n'..T('ums_download_size',{size=string.format('%.2f',profile.bytes/1073741824)})
+            end
+            if r.MB(confirmation,T('ums_download'),4)==6 then
+              local e,m=profile.key:match('^([^/]+)/([^/]+)$')
+              if e and m then launch('ums_install',{ums_engine=e,ums_model=m}) end
+            end
+          end
+        end
+      end
+      I.TextWrapped(ctx,T('ums_generation_pending'))
+    elseif #umsProfiles==0 then I.TextWrapped(ctx,T('ums_refresh_hint')) end
+  end
+
+  I.Separator(ctx)
   local function choose_workflow()
     local workflows,selected={},1
     for index,id in ipairs(workflowOrder) do
@@ -1137,6 +1238,7 @@ local function controls()
     choose_workflow()
     if generation_workflow() then layout('create_selectors',3,178,{choose_output,choose_category,choose_genre}) end
   end
+
   local startAction,actionLabel,actionKind
   if workflow==5 then
     startAction=split_stems_controls()
@@ -1332,7 +1434,9 @@ local function controls()
       put(folder..'/cancel','1')
     end
   elseif primary_button(actionLabel,actionKind) then
-    startAction()
+    if generation_workflow() and umsSelected~='mlx' then
+      message=local_message('ums_generation_pending')
+    else startAction() end
   end
   I.Separator(ctx)
   local cancelPending=active and folder and exists(folder..'/cancel')
@@ -1358,7 +1462,7 @@ local function controls()
     if icon_button(T(isError and 'copy_error' or 'copy_message'),'copy') then I.SetClipboardText(ctx,msg) end
   end
   if job~='' then I.TextWrapped(ctx,T('job_line',{job=job})) end
-  if stageText then I.ProgressBar(ctx,fraction,-1,0,stageText) end
+  if stageText then I.ProgressBar(ctx,fraction,-1,0,string.format('%.0f%%',fraction*100)) end
   if resumedRequest and (active or (state=='done' and not imported)) then
     I.TextWrapped(ctx,T('resumed_request'))
   end
@@ -1387,7 +1491,7 @@ local function controls()
       end
       if abc and icon_button(T('show_abc_file'),'file') then os.execute('/usr/bin/open -R ' .. quote(abc) .. ' &') end
     end
-    if generation_workflow() then
+    if generation_workflow() and umsSelected=='mlx' then
       I.Separator(ctx)
       I.TextWrapped(ctx,T('recover_job_id'))
       layout('recover_row',2,295,{
