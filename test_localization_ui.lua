@@ -79,6 +79,10 @@ end
   local deferred=nil
   local mbCalls={}
   local clock=100
+  local nextGuid='0123456789abcdef0123456789abcdef'
+  local coverFile=fakeHome..'/cover demo.wav'
+  writeFile(coverFile,'fixture')
+  local selectedItem={}
   local r={
     ImGui_GetBuiltinPath=function() return imguiDir end,
     GetExtState=getExt,
@@ -88,7 +92,20 @@ end
       return 0
     end,
     time_precise=function() return clock end,
-    genGuid=function() return '0123456789abcdef0123456789abcdef' end,
+    genGuid=function() return nextGuid end,
+    GetUserFileNameForRead=function() return true,coverFile end,
+    CountSelectedMediaItems=function() return 1 end,
+    GetSelectedMediaItem=function() return selectedItem end,
+    GetActiveTake=function(item) return item end,
+    TakeIsMIDI=function() return false end,
+    GetMediaItemTake_Source=function() return coverFile end,
+    GetMediaSourceParent=function() return nil end,
+    GetMediaSourceFileName=function(path) return path end,
+    GetMediaItemTakeInfo_Value=function(_,key) return ({D_STARTOFFS=1.5,D_PLAYRATE=1,D_PITCH=0,I_CHANMODE=0})[key] end,
+    GetMediaItemInfo_Value=function(_,key) return ({D_POSITION=5,D_LENGTH=3})[key] end,
+    GetMediaSourceLength=function() return 10,false end,
+    GetTakeNumStretchMarkers=function() return 0 end,
+    GetTakeName=function() return 'Selected phrase' end,
     RecursiveCreateDirectory=function(path)
       realExecute('mkdir -p '..shellq(path))
       return 0
@@ -125,8 +142,8 @@ end
     SetClipboardText=function(_,text) ui.clipboard=text end,
     Separator=function() end,
     SameLine=function() end,
-    BeginDisabled=function() end,
-    EndDisabled=function() end,
+    BeginDisabled=function() ui.disabledDepth=(ui.disabledDepth or 0)+1 end,
+    EndDisabled=function() truthy(ui.disabledDepth>0,'disabled stack balanced'); ui.disabledDepth=ui.disabledDepth-1 end,
     Button=function(ctx,label,w,h)
       ui.bodyFontSize=currentFont().size
       local preview,id=label:match('^(.-)###select_(.+)$')
@@ -141,7 +158,8 @@ end
       if action then label=action end
       ui.lastButton=label
       ui.buttons[#ui.buttons+1]=label
-      if ui.clickButton==label then ui.clickButton=nil; ui.clickConsumed=true; return true end
+      if h==36 then ui.primaryButtons[#ui.primaryButtons+1]={label=label,width=w,height=h,disabled=(ui.disabledDepth or 0)>0,color=ui.colors[3]} end
+      if ui.clickButton==label and (ui.disabledDepth or 0)==0 then ui.clickButton=nil; ui.clickConsumed=true; return true end
       return false
     end,
     BeginCombo=function(ctx,label,preview)
@@ -192,8 +210,13 @@ end
       ui.inputs[#ui.inputs+1]={label=label,value=value}
       return false,value
     end,
-    InputTextMultiline=function(ctx,label,text)
-      ui.inputs[#ui.inputs+1]={label=label,value=text}
+    InputTextMultiline=function(ctx,label,text,w,h)
+      local cell=ui.tableStack[#ui.tableStack]
+      ui.inputs[#ui.inputs+1]={label=label,value=text,width=w,height=h,tableId=cell and cell.id,cell=cell and cell.cell}
+      if ui.editMultiline and ui.editMultiline[label]~=nil then
+        local value=ui.editMultiline[label]; ui.editMultiline[label]=nil
+        return true,value
+      end
       return false,text
     end,
     Checkbox=function(ctx,label,value)
@@ -210,6 +233,7 @@ end
       return t and t.width/t.count or ui.width-24
     end,
     BeginTable=function(_,id,count)
+      if ui.skipTable==id then return false end
       local parent=ui.tableStack[#ui.tableStack]
       local width=parent and parent.width/parent.count or ui.width-24
       ui.tables[id]=count; ui.tableStack[#ui.tableStack+1]={width=width,count=count,id=id,cell=0}
@@ -262,6 +286,7 @@ end
     ui.tables={}; ui.colors={}
     ui.alignedLabels=0
     ui.drawLines={}
+    ui.primaryButtons={}
     ui.chosen=nil; ui.clickConsumed=false; mbCalls={}
     truthy(deferred~=nil,'main script did not defer loop')
     local fn=deferred; deferred=nil
@@ -272,6 +297,9 @@ end
     same(#ui.tableStack,0,'no leaked tables')
     same(#ui.colorStack,0,'no leaked colors')
     same(#ui.fontStack,0,'no leaked fonts')
+    same(ui.disabledDepth or 0,0,'no leaked disabled blocks')
+    same(#ui.primaryButtons,ui.collapsed and 0 or 1,'exactly one primary action')
+    if not ui.collapsed then same(ui.primaryButtons[1].width,-1,'primary action full width') end
   end
 
   -- First run: default English, no saved language.
@@ -443,7 +471,12 @@ end
   truthy(capturedCommands[1]:find('Мост неожиданно остановился',1,true),'Russian crash fallback')
   truthy(hasLabel('Статус: запуск'),'active Russian status')
   truthy(hasLabel('Запуск фонового моста...'),'active Russian message')
+  frame()
   truthy(hasButton('Отменить задание'),'Russian cancel button')
+  truthy(not hasButton('Сгенерировать'),'cancel replaces generate')
+  same(ui.primaryButtons[1].label,'Отменить задание','cancel is primary action')
+  same(ui.primaryButtons[1].disabled,false,'cancel remains clickable during disabled settings')
+  same(ui.primaryButtons[1].color,0xA43E47FF,'distinct cancel background')
   truthy(hasLabel('Не закрывайте это окно, если нужен автоимпорт. Закрытие окна не отменяет задание Studio.'),'Russian keep-open hint')
 
   -- Switch back to English while a request is active.
@@ -482,11 +515,23 @@ end
   ui.clickButton='Скопировать статус'
   frame()
   same(ui.clipboard,'Статус: выполняется\nЭтап 42%\nЗадание: test-job\nЗапрос: 0123456789abcdef0123456789abcdef\nProcessing fixture','copy restored request in Russian')
+  ui.clickButton='Отменить задание'
+  frame()
+  same(readFile(request..'/cancel'),'1','cancel marker belongs to current request')
+  ui.clickButton='Скопировать статус'
+  frame()
+  truthy(hasLabel('Статус: отменяется'),'Russian cancellation status')
+  truthy(not hasButton('Отменить задание'),'cancel cannot be clicked again')
+  same(ui.primaryButtons[1].label,'Отменяется...','waiting uses same primary action')
+  same(ui.primaryButtons[1].disabled,true,'waiting button disabled')
+  truthy(ui.clipboard:find('Статус: отменяется',1,true),'copied status reflects cancellation')
   -- Finish the previous request and verify idle preferences on a fresh launch.
   writeFile(request..'/state.txt','state=error\nmessage=Worker error fixture\n')
   clock=clock+1
   frame()
   same(extState.pending_request,'','terminal request cleared')
+  same(ui.primaryButtons[1].label,'Сгенерировать','start returns after completion')
+  same(ui.primaryButtons[1].disabled,false,'start available again')
   truthy(hasButton('Скопировать ошибку'),'worker error offers copy error')
   ui.clickButton='Скопировать ошибку'
   frame()
@@ -553,6 +598,66 @@ end
   truthy(ram,'RAM budget rendered')
   same(ram.tableId,'##transcribe_options','RAM in same row as selects')
   same(ram.cell,4,'RAM in fourth column')
+
+  -- Cover is a native generation workflow, independent of the MIDI transcription task.
+  ui.select={['Сценарий']=loc.t('ru','wf_cover')}
+  frame()
+  same(combo('Режим вывода').preview,loc.t('ru','out_audio'),'Cover defaults to audio')
+  truthy(combo('Планирование ABC')==nil,'Cover uses native transcription task, not Create ABC control')
+  same(combo(taskName).preview,loc.t('ru','task_melody_chords'),'Cover default melody and chords')
+  local function coverField(id)
+    for _,field in ipairs(ui.inputs) do if field.label==id then return field end end
+  end
+  truthy(hasLabel(loc.t('ru','cover_style')),'Cover style label visible')
+  truthy(hasLabel(loc.t('ru','cover_lyrics')),'Cover lyrics label visible')
+  same(ui.tables['##cover_content'],2,'dedicated Cover text columns')
+  same(coverField('##cover_style').height,185,'Cover style editor full height')
+  same(coverField('##cover_lyrics').height,185,'Cover lyrics editor full height')
+  same(coverField('##cover_style').cell,1,'Cover style left')
+  same(coverField('##cover_lyrics').cell,2,'Cover lyrics right')
+  ui.width=430; frame()
+  truthy(coverField('##cover_style') and coverField('##cover_lyrics'),'Cover text fields stacked on narrow window')
+  same(coverField('##cover_style').tableId,nil,'narrow style field outside table')
+  ui.width=820; ui.skipTable='##cover_content'; frame()
+  truthy(coverField('##cover_style') and coverField('##cover_lyrics'),'Cover falls back to visible fields if table unavailable')
+  ui.skipTable=nil
+  ui.editMultiline={['##cover_style']='original cinematic ambient style',['##cover_lyrics']='[Verse]\nA test line'}
+  frame()
+  ui.clickButton=loc.t('ru','create_cover')
+  frame()
+  same(#capturedCommands,1,'Cover rejects missing source')
+  ui.clickButton=loc.t('ru','choose_audio_file')
+  frame()
+  ui.select={[taskName]=loc.t('ru','task_full')}
+  frame()
+  ui.select={[loc.t('ru','cover_melody')]=loc.t('ru','cover_continue')}
+  frame()
+  same(combo(taskName).preview,loc.t('ru','task_melody_chords'),'continue switches incompatible full task')
+  ui.select={[taskName]=loc.t('ru','task_vocal_melody')}
+  frame()
+  nextGuid='coverfile'
+  ui.clickButton=loc.t('ru','create_cover')
+  frame()
+  same(#capturedCommands,2,'Cover launches native worker')
+  local coverRequest=root..'/requests/coverfile'
+  truthy(capturedCommands[2]:find("'cover'",1,true),'Cover worker action')
+  same(readFile(coverRequest..'/sources.txt'),'cover demo.wav\t'..coverFile..'\t0.000000000\t0.000000000\t0.000000000','whole file source manifest')
+  same(readFile(coverRequest..'/cover_mode.txt'),'continue','native continuation mode')
+  same(readFile(coverRequest..'/cover_task.txt'),'melody-vocal','native task key')
+  same(readFile(coverRequest..'/output.txt'),'audio','native audio output')
+  truthy(readFile(coverRequest..'/style.txt'):find('original cinematic ambient style',1,true),'edited Cover style passed to bridge')
+  same(readFile(coverRequest..'/lyrics.txt'),'[Verse]\nA test line','edited Cover lyrics passed to bridge')
+  same(extState.cover_task,'2','Cover task saved independently')
+  same(extState.transcription_task,'2','existing transcription preference unchanged')
+  writeFile(coverRequest..'/state.txt','state=cancelled\n')
+  clock=clock+1; frame()
+  ui.select={[loc.t('ru','split_source')]=loc.t('ru','split_source_item'),['Режим вывода']=loc.t('ru','out_both')}
+  frame()
+  nextGuid='coveritem'
+  ui.clickButton=loc.t('ru','create_cover')
+  frame()
+  same(readFile(root..'/requests/coveritem/sources.txt'),'Selected phrase\t'..coverFile..'\t1.500000000\t3.000000000\t5.000000000','item crop manifest')
+  same(readFile(root..'/requests/coveritem/output.txt'),'both','Cover audio and MIDI output')
 end
 
 local ok,err=xpcall(runTests,debug.traceback)

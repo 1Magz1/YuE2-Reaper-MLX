@@ -115,6 +115,8 @@ local function run()
   local comboValues={}
   local sliderChoices,sliderRanges={},{}
   local tableDepth=0
+  local disabledDepth=0
+  local primaryButtons={}
   local click,used
   local I={
     CreateContext=function() return {} end,
@@ -124,6 +126,8 @@ local function run()
     BeginTable=function() tableDepth=tableDepth+1; return true end,
     TableNextColumn=function() assert(tableDepth>0) end,
     EndTable=function() assert(tableDepth>0); tableDepth=tableDepth-1 end,
+    BeginDisabled=function() disabledDepth=disabledDepth+1 end,
+    EndDisabled=function() assert(disabledDepth>0); disabledDepth=disabledDepth-1 end,
     GetFontSize=function() return 14 end,
     CreateFont=function() return {} end,
     BeginCombo=function(_,label)
@@ -168,9 +172,10 @@ local function run()
       return false,value
     end,
     InputText=function(_,_,value) return false,value end,
-    Button=function(_,label)
+    Button=function(_,label,width,height)
       buttons[label]=true
-      if label==click then click=nil; used=true; return true end
+      if height==36 then primaryButtons[#primaryButtons+1]={label=label,width=width,disabled=disabledDepth>0} end
+      if label==click and disabledDepth==0 then click=nil; used=true; return true end
       return false
     end,
   }
@@ -179,21 +184,25 @@ local function run()
     click,used=button,false
     buttons={}
     texts={}
+    primaryButtons={}
     clock=clock+1
     local fn=assert(pending); pending=nil; fn()
     assert(pending,'UI stopped')
     assert(tableDepth==0,'table stack leaked')
+    assert(disabledDepth==0,'disabled stack leaked')
+    same(#primaryButtons,1,'one primary action for workflow')
+    same(primaryButtons[1].width,-1,'full-width primary action')
     if button then same(used,true,'button clicked: '..button) end
   end
   dofile('YuE2 REAPER.lua')
   frame('Choose audio file')
   same(workflowOptions['Selected Item(s) to MIDI'],nil,'removed workflow absent')
-  for _,name in ipairs({'Create','Audio to MIDI','Multitrack MIDI (files)','Split mix to MIDI','Split mix to stems'}) do
+  for _,name in ipairs({'Create','Audio to MIDI','Multitrack MIDI (files)','Split mix to MIDI','Split mix to stems','Cover'}) do
     same(workflowOptions[name],true,'workflow retained: '..name)
   end
   local workflowCount=0
   for _ in pairs(workflowOptions) do workflowCount=workflowCount+1 end
-  same(workflowCount,5,'exactly five workflows')
+  same(workflowCount,6,'exactly six workflows')
   frame('Split mix to stems')
   same(#commands,1,'separation started')
   local request=root..'/requests/1'
@@ -240,6 +249,9 @@ local function run()
     'бас "1".wav\t'..bass..'\t0.000000000\t0.000000000\t0.000000000','only manually selected file')
   same(read(request..'/state.txt'),state,'previous job preserved')
   same(io.open(request..'/sources.txt','rb'),nil,'no mutation of completed split request')
+  frame()
+  same(primaryButtons[1].label,'Cancel job','transcription start replaced by cancel')
+  same(primaryButtons[1].disabled,false,'transcription cancel enabled')
 
   local function finish(id)
     write(root..'/requests/'..id..'/state.txt','state=cancelled\n')
@@ -484,9 +496,44 @@ local function run()
   frame('Cancel job')
   same(read(twentyFirst..'/cancel'),'1','cancel targets restored request')
   same(#commands,21,'cancel does not launch another worker')
+  local function hasText(value)
+    for _,text in ipairs(texts) do if text:find(value,1,true) then return true end end
+    return false
+  end
+  write(twentyFirst..'/state.txt','state=running\nmessage=Still working\n')
+  frame()
+  same(buttons['Cancel job'],nil,'no duplicate cancellation button')
+  same(primaryButtons[1].label,'Cancelling...','waiting uses shared primary action')
+  same(primaryButtons[1].disabled,true,'waiting cannot be clicked')
+  same(hasText('Cancellation requested. Waiting for the background process to finish.'),true,'cancellation remains visible after polling')
+  closeWindow=true
+  closing=assert(pending); pending=nil; closing()
+  closeWindow=false
+  dofile('YuE2 REAPER.lua')
+  frame()
+  same(buttons['Cancel job'],nil,'cancellation restored after reopening')
+  same(hasText('Cancellation requested. Waiting for the background process to finish.'),true,'cancellation hint restored')
   finish(21)
   same(persisted.pending_request,'','cancelled restored request cleared')
   same(buttons['Import stems here'],nil,'cancelled restored result not exposed')
+
+  -- Race: a worker can complete just after the user asks to cancel.
+  frame('Split mix to stems')
+  local twentySecond=root..'/requests/22'
+  write(twentySecond..'/state.txt','state=running\n')
+  frame('Cancel job')
+  write(twentySecond..'/state.txt',state)
+  frame()
+  same(#positions,15,'cancelled request never auto-imports a late completion')
+  same(buttons['Import stems here'],true,'late completion remains manually importable')
+  same(hasText('The request finished before cancellation took effect.'),true,'late completion explained')
+  same(persisted.pending_request,'','late completion cleared')
+  frame('Split mix to stems')
+  same(#commands,23,'next request starts normally')
+  frame()
+  same(buttons['Cancel job'],true,'new request can be cancelled')
+  same(buttons['Split mix to stems'],nil,'split start replaced by cancel')
+  finish(23)
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

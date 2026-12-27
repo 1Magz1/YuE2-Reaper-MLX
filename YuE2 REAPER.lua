@@ -168,7 +168,8 @@ local function icon_button(label,kind,width,height)
 end
 local function primary_button(label,kind)
   local t=themes[themeIndex]
-  local n=push_colors(ctx,{Button=t.action,ButtonHovered=t.active,ButtonActive=t.hover,Text=0xFFFFFFFF})
+  local stop=kind=='stop'
+  local n=push_colors(ctx,{Button=stop and 0xA43E47FF or t.action,ButtonHovered=stop and 0xBC4F59FF or t.active,ButtonActive=stop and 0x85313AFF or t.hover,Text=0xFFFFFFFF})
   local clicked=icon_button(label,kind,-1,36)
   if n>0 then I.PopStyleColor(ctx,n) end
   return clicked
@@ -186,7 +187,7 @@ local quality, cot, low, budget = 1, 1, 1, 8
 local qualityKeys = {'fast', 'quality'}
 local cotKeys = {'full', 'melody', 'off'}
 local lowKeys = {'on', 'auto', 'off'}
-local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_split','wf_stems'}
+local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_split','wf_stems','wf_cover'}
 local outputLabelKeys={'out_midi','out_audio','out_both'}
 local qualityLabelKeys={'quality_fast','quality_quality'}
 local cotLabelKeys={'cot_full','cot_melody','cot_off'}
@@ -220,6 +221,14 @@ local split_import=true
 local split_source_mode=2  -- 1 = selected REAPER item, 2 = audio file
 -- Keep the mix-to-MIDI source independent of the stem separator.
 local mix_midi_source_mode=2
+local coverSource=load_int('cover_source',2,1,2)
+local coverMode=load_int('cover_mode',1,1,2)
+local coverTask=load_int('cover_task',1,1,3)
+local coverOutput=load_int('cover_output',1,1,2)
+local coverModeKeys={'cover','continue'}
+local coverTaskKeys={'melody-full','melody-vocal','full'}
+local coverTaskLabelKeys={'task_melody_chords','task_vocal_melody','task_full'}
+local coverOutputKeys={'audio','both'}
 local recovery = r.GetExtState('YuE2 REAPER MLX', 'last_job')
 
 -- Load persisted settings
@@ -609,6 +618,9 @@ local function poll()
     audio, seconds=values.audio, values.seconds or ''
     midi, manifest, abc, midiTracks,exportDir=values.midi, values.notes, values.abc, values.tracks or '',values.export_dir
     active=false
+    -- The worker may finish just as Cancel is pressed. Keep completed files
+    -- available for manual import, but never auto-import after user cancellation.
+    if exists(folder..'/cancel') then requestedAuto=false end
     if values.stems_json and values.stems_json~='' then
       stems=values.stems_json; stemsDir=values.export_dir
       if requestedAuto then
@@ -680,9 +692,9 @@ local function layout(id,maxColumns,minWidth,draw,weights)
   if maxColumns==4 and columns==3 then columns=2 end
   if columns==1 or not rawget(I,'BeginTable') then
     for _,fn in ipairs(draw) do fn() end
-    return
+    return true
   end
-  if not I.BeginTable(ctx,'##'..id,columns,rawget(I,'TableFlags_SizingStretchSame') or 0) then return end
+  if not I.BeginTable(ctx,'##'..id,columns,rawget(I,'TableFlags_SizingStretchSame') or 0) then return false end
   local ok,err=xpcall(function()
     if weights and columns==#weights and rawget(I,'TableSetupColumn') then
       for index,weight in ipairs(weights) do
@@ -693,6 +705,7 @@ local function layout(id,maxColumns,minWidth,draw,weights)
   end,debug.traceback)
   I.EndTable(ctx)
   if not ok then error(err) end
+  return true
 end
 
 local function labeled_slider(label,value,minimum,maximum)
@@ -917,7 +930,7 @@ local function split_stems_controls()
   end
   changed,split_import=I.Checkbox(ctx,T('split_import'),split_import)
   I.Separator(ctx)
-  if primary_button(T('split_workflow'),'split') then
+  return function()
     local ok,err=pcall(function()
       local inputs={model=split_models[split_model],n_stems=tostring(split_stems),
         segment=tostring(split_segment),two_stems=split_two_stems}
@@ -984,7 +997,7 @@ local function transcribe_controls()
   end
   if is_split then I.TextWrapped(ctx,T('hint_transcribe_split')) end
   changed,auto=I.Checkbox(ctx,T('auto_import_midi'),auto)
-  if primary_button(T('transcribe_to_midi'),'midi') then
+  return function()
     local ok,inputs=pcall(function()
       if use_items then return selected_sources(true) end
       local lines={}
@@ -1028,6 +1041,7 @@ local function bigTitle(text, size)
 end
 
 local function controls()
+  local function generation_workflow() return workflow==1 or workflow==6 end
   local function header_title()
     bigTitle('YuE2 STUDIO / MLX LOCAL  v0.3',22)
     I.TextWrapped(ctx,T('subtitle'))
@@ -1082,14 +1096,15 @@ local function controls()
     local wf=combo(T('workflow'),workflows,workflow)
     if wf~=workflow then
       workflow=wf; selectedFiles={}
-      if workflow~=1 then promptField:release() end
+      promptField:release()
     end
   end
   local function choose_output()
     if workflow==1 then output=combo(T('output_mode'),option_labels(outputLabelKeys),output) end
+    if workflow==6 then coverOutput=combo(T('output_mode'),{T('out_audio'),T('out_both')},coverOutput) end
   end
   local function choose_category()
-    if workflow~=1 then return end
+    if not generation_workflow() then return end
     local groups={}
     for i,g in ipairs(categories) do groups[i]=g.name end
     local newcat=combo(T('genre_family'),groups,category)
@@ -1099,28 +1114,79 @@ local function controls()
     end
   end
   local function choose_genre()
-    if workflow~=1 then return end
+    if not generation_workflow() then return end
     local names={}
     for i,p in ipairs(presets) do names[i]=p.name end
     local newgenre=combo(T('genre_preset'),names,genre)
     if newgenre~=genre then genre=newgenre; style=presets[genre].style; bpm=presets[genre].bpm end
   end
-  if workflow==1 then
+  if generation_workflow() then
     layout('create_selectors',4,178,{choose_workflow,choose_output,choose_category,choose_genre})
   else
     choose_workflow()
-    if workflow==1 then layout('create_selectors',3,178,{choose_output,choose_category,choose_genre}) end
+    if generation_workflow() then layout('create_selectors',3,178,{choose_output,choose_category,choose_genre}) end
   end
+  local startAction,actionLabel,actionKind
   if workflow==5 then
-    split_stems_controls()
-  elseif workflow~=1 then
-    transcribe_controls()
+    startAction=split_stems_controls()
+    actionLabel,actionKind=T('split_workflow'),'split'
+  elseif not generation_workflow() then
+    startAction=transcribe_controls()
+    actionLabel,actionKind=T('transcribe_to_midi'),'midi'
   else
-  if output==1 then I.TextWrapped(ctx,T('hint_midi_only')) end
-  if output~=2 then I.TextWrapped(ctx,T('hint_midi_import')) end
+  local isCover=workflow==6
+  if isCover then
+    layout('cover_options',3,175,{
+      function() coverSource=combo(T('split_source'),{T('split_source_item'),T('split_source_file')},coverSource) end,
+      function() coverMode=combo(T('cover_melody'),{T('cover_whole'),T('cover_continue')},coverMode) end,
+      function()
+        if coverMode==2 and coverTask==3 then coverTask=1 end
+        local tasks=option_labels(coverTaskLabelKeys)
+        coverTask=combo(T('transcription_task'),coverMode==2 and {tasks[1],tasks[2]} or tasks,coverTask)
+      end,
+    })
+    if coverSource==1 then
+      I.Text(ctx,T('selected_audio_items',{count=r.CountSelectedMediaItems(0)}))
+      I.TextWrapped(ctx,T('hint_transcribe_items'))
+    else
+      if icon_button(T('choose_audio_file'),'folder') then
+        local yes,path=r.GetUserFileNameForRead('',T('select_audio_file'),'')
+        if yes and path~='' then selectedFiles={path} end
+      end
+      I.SameLine(ctx)
+      if icon_button(T('clear_files'),'clear') then selectedFiles={} end
+      for _,path in ipairs(selectedFiles) do I.TextWrapped(ctx,path) end
+    end
+    I.TextWrapped(ctx,T(coverMode==2 and 'hint_cover_continue' or 'hint_cover_whole'))
+    if coverOutput==2 then I.TextWrapped(ctx,T('hint_midi_import')) end
+  else
+    if output==1 then I.TextWrapped(ctx,T('hint_midi_only')) end
+    if output~=2 then I.TextWrapped(ctx,T('hint_midi_import')) end
+  end
   if icon_button(T('reset_preset'),'reset') then style=presets[genre].style; bpm=presets[genre].bpm end
   I.Separator(ctx)
   changed,title=labeled_input(T('title'),title)
+  if isCover then
+    -- Cover has its own editable text section and widget IDs. If the native
+    -- table is unavailable, keep both fields accessible in a vertical layout.
+    local fields={
+      function()
+        select_label(T('cover_style'))
+        changed,style=promptField:draw(style,185,'##cover_style')
+      end,
+      function()
+        select_label(T('cover_lyrics'))
+        changed,lyrics=I.InputTextMultiline(ctx,'##cover_lyrics',lyrics,-1,185)
+        changed,lyrics=sectionTags.draw(I,ctx,lyrics)
+      end,
+    }
+    if not layout('cover_content',2,315,fields) then
+      for _,draw in ipairs(fields) do draw() end
+    end
+    changed,instrumental=I.Checkbox(ctx,T('instrumental_request'),instrumental)
+    if changed and instrumental then lyrics='[Intro]\n[Interlude]\n[Solo]\n[Outro]' end
+    if changed and not instrumental then lyrics='[Verse]\n\n[Chorus]\n' end
+  else
   layout('create_content',2,315,{
     function()
       select_label(T('style_prompt'))
@@ -1138,17 +1204,20 @@ local function controls()
       changed,lyrics=sectionTags.draw(I,ctx,lyrics)
     end,
   })
+  end
   I.Separator(ctx)
-  layout('create_generation',3,175,{
-    function() quality=combo(T('generation'),option_labels(qualityLabelKeys),quality) end,
+  local generationOptions={function() quality=combo(T('generation'),option_labels(qualityLabelKeys),quality) end}
+  if not isCover then
+    generationOptions[#generationOptions+1]=
     function()
       if output~=2 and cot==3 then cot=1 end
       local cots=option_labels(cotLabelKeys)
       local cotOptions=output==2 and cots or {cots[1],cots[2]}
       cot=combo(T('abc_planning'),cotOptions,cot)
-    end,
-    function() changed,seed=labeled_input(T('seed'),seed) end,
-  })
+    end
+  end
+  generationOptions[#generationOptions+1]=function() changed,seed=labeled_input(T('seed'),seed) end
+  layout('create_generation',#generationOptions,175,generationOptions)
   I.Separator(ctx)
   layout('create_memory',2,280,{
     function() low=combo(T('low_memory_global'),option_labels(lowLabelKeys),low) end,
@@ -1157,12 +1226,28 @@ local function controls()
   I.Separator(ctx)
   I.TextWrapped(ctx,T('hint_recommended'))
   changed,auto=I.Checkbox(ctx,T('auto_import_cursor'),auto)
-  if primary_button(T('generate'),'wave') then
+  actionLabel,actionKind=T(isCover and 'create_cover' or 'generate'),'wave'
+  startAction=function()
     if style:match('^%s*$') or lyrics:match('^%s*$') then message=local_message('err_empty_style_lyrics')
     else
-      local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ') .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds'
+      local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ')
+      if not isCover then s=s .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds' end
       if instrumental then s=s .. ', instrumental, no vocals' end
-      launch('generate',{output=outputKeys[output],style=s,lyrics=lyrics,title=title,preset=qualityKeys[quality],cot=cotKeys[cot],seed=seed,budget=budget,low=lowKeys[low]})
+      local inputs={style=s,lyrics=lyrics,title=title,preset=qualityKeys[quality],seed=seed,budget=budget,low=lowKeys[low]}
+      if isCover then
+        local ok,sources=pcall(function()
+          if coverSource==1 then return selected_sources(true) end
+          if #selectedFiles~=1 then error(T('err_choose_one_file')) end
+          local path=selectedFiles[1]
+          return source_line(path:match('([^/]+)$') or path,path,0,0,0)
+        end)
+        if not ok then message=local_message('err_validation',{message=tostring(sources)}); return end
+        inputs.sources,inputs.cover_task,inputs.cover_mode,inputs.output=sources,coverTaskKeys[coverTask],coverModeKeys[coverMode],coverOutputKeys[coverOutput]
+        launch('cover',inputs)
+      else
+        inputs.output,inputs.cot=outputKeys[output],cotKeys[cot]
+        launch('generate',inputs)
+      end
     end
   end
   end -- create/transcribe workflow
@@ -1197,9 +1282,26 @@ local function controls()
   save_setting('split_segment', split_segment)
   save_setting('split_two_stems', split_two_stems)
   save_setting('split_import', split_import)
+  save_setting('cover_source',coverSource)
+  save_setting('cover_mode',coverMode)
+  save_setting('cover_task',coverTask)
+  save_setting('cover_output',coverOutput)
   if disabled then I.EndDisabled(ctx) end
+  -- One primary action, outside the disabled settings block, for every workflow.
+  if active then
+    if folder and exists(folder..'/cancel') then
+      I.BeginDisabled(ctx)
+      primary_button(T('cancelling_button'),'stop')
+      I.EndDisabled(ctx)
+    elseif primary_button(T('cancel_job'),'stop') then
+      put(folder..'/cancel','1')
+    end
+  elseif primary_button(actionLabel,actionKind) then
+    startAction()
+  end
   I.Separator(ctx)
-  local statusText=T('status_line',{state=loc.state_label(lang,state)})
+  local cancelPending=active and folder and exists(folder..'/cancel')
+  local statusText=T('status_line',{state=cancelPending and T('state_cancelling') or loc.state_label(lang,state)})
   local msg=message_text()
   local stageText=fraction>=0 and T('stage_percent',{percent=string.format('%.0f',fraction*100)}) or nil
   I.Text(ctx,statusText)
@@ -1226,9 +1328,12 @@ local function controls()
     I.TextWrapped(ctx,T('resumed_request'))
   end
   if active then
-    if icon_button(T('cancel_job'),'stop') then put(folder..'/cancel','1'); message=local_message('cancellation_requested') end
-    if not resumedRequest then I.TextWrapped(ctx,T('hint_keep_open')) end
+    if cancelPending then I.TextWrapped(ctx,T('cancellation_wait'))
+    elseif not resumedRequest then I.TextWrapped(ctx,T('hint_keep_open')) end
   else
+    if state=='done' and folder and exists(folder..'/cancel') then
+      I.TextWrapped(ctx,T('finished_after_cancel'))
+    end
     if audio or midi or manifest or stems then
       if audio then I.TextWrapped(ctx, T('flac_ready',{seconds=seconds})) end
       if manifest then I.TextWrapped(ctx, T('midi_ready',{tracks=midiTracks})) end
@@ -1247,12 +1352,12 @@ local function controls()
       end
       if abc and icon_button(T('show_abc_file'),'file') then os.execute('/usr/bin/open -R ' .. quote(abc) .. ' &') end
     end
-    if workflow==1 then
+    if generation_workflow() then
       I.Separator(ctx)
       I.TextWrapped(ctx,T('recover_job_id'))
       layout('recover_row',2,295,{
         function() full_width(); changed,recovery=I.InputText(ctx,'##recovery',recovery) end,
-        function() if icon_button(T('recover_monitor_job'),'reset',-1) then launch('recover',{job=recovery,output=outputKeys[output]}) end end,
+        function() if icon_button(T('recover_monitor_job'),'reset',-1) then launch('recover',{job=recovery,output=workflow==6 and coverOutputKeys[coverOutput] or outputKeys[output]}) end end,
       },{1.65,1})
     end
   end

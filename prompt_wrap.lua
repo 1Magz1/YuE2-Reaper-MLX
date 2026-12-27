@@ -87,8 +87,9 @@ function M.new(I,r,ctx)
     self.configured=nil
   end
 
-  function state:draw(text,height)
+  function state:draw(text,height,id)
     height=height or 145
+    id=id or '##style'
     local available=I.GetContentRegionAvail(ctx)
     -- Account for field frame padding and vertical scrollbar.
     local pixels=math.max(20,available-28)
@@ -121,9 +122,9 @@ function M.new(I,r,ctx)
     local changed,edited
     if self.callback then
       I.Function_SetValue(self.callback,'max_pixels',pixels)
-      changed,edited=I.InputTextMultiline(ctx,'##style',text,-1,height,I.InputTextFlags_CallbackAlways,self.callback)
+      changed,edited=I.InputTextMultiline(ctx,id,text,-1,height,I.InputTextFlags_CallbackAlways,self.callback)
     else
-      changed,edited=I.InputTextMultiline(ctx,'##style',text,-1,height)
+      changed,edited=I.InputTextMultiline(ctx,id,text,-1,height)
     end
     self.active=I.IsItemActive(ctx)
     if not self.active then edited=M.wrap(edited,pixels,self.widths,self.unicodeWidth) end
