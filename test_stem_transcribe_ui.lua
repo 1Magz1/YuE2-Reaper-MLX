@@ -434,6 +434,59 @@ local function run()
     same(read(root..'/requests/'..(15+offset)..'/segment.txt'),'7','HTDemucs sends safe clamped segment')
     finish(15+offset)
   end
+
+  -- Closing the window mid-job must not orphan the background request.
+  frame('Split mix to stems')
+  same(persisted.pending_request,'19','unfinished request saved')
+  local nineteenth=root..'/requests/19'
+  write(nineteenth..'/state.txt','state=running\nmessage=Separating\nfraction=0.4\n')
+  closeWindow=true
+  local closing=assert(pending); pending=nil; closing()
+  same(pending,nil,'window closed during split')
+  closeWindow=false
+  currentProject=2
+  dofile('YuE2 REAPER.lua')
+  frame()
+  same(#commands,19,'reopened window did not start another worker')
+  same(buttons['Cancel job'],true,'reattached to running request')
+  same(buttons['Open request logs'],true,'original request logs available')
+  write(nineteenth..'/state.txt',state)
+  frame()
+  same(persisted.pending_request,'','finished request cleared')
+  same(#positions,12,'no automatic import after reopening')
+  same(buttons['Import stems here'],true,'restored result can be imported manually')
+  frame('Import stems here')
+  same(#positions,15,'restored result manually imported')
+  for i=13,15 do same(positions[i].project,2,'manual import into chosen project') end
+
+  -- A request may finish while the UI is closed; its result is still visible.
+  currentProject=1
+  frame('Split mix to stems')
+  same(persisted.pending_request,'20','next unfinished request saved')
+  closeWindow=true
+  closing=assert(pending); pending=nil; closing()
+  write(root..'/requests/20/state.txt',state)
+  closeWindow=false
+  dofile('YuE2 REAPER.lua')
+  frame()
+  same(#commands,20,'completed request not relaunched')
+  same(#positions,15,'completed while closed is not auto-imported')
+  same(buttons['Import stems here'],true,'completed while closed result available')
+  same(persisted.pending_request,'','completed recovered request cleared')
+
+  frame('Split mix to stems')
+  local twentyFirst=root..'/requests/21'
+  write(twentyFirst..'/state.txt','state=running\n')
+  closeWindow=true
+  closing=assert(pending); pending=nil; closing()
+  closeWindow=false
+  dofile('YuE2 REAPER.lua')
+  frame('Cancel job')
+  same(read(twentyFirst..'/cancel'),'1','cancel targets restored request')
+  same(#commands,21,'cancel does not launch another worker')
+  finish(21)
+  same(persisted.pending_request,'','cancelled restored request cleared')
+  same(buttons['Import stems here'],nil,'cancelled restored result not exposed')
 end
 local ok,err=xpcall(run,debug.traceback)
 os.execute,os.getenv=execute,getenv

@@ -96,7 +96,7 @@ local function apply_theme()
     TitleBg=t.panel,TitleBgActive=t.panel,TitleBgCollapsed=t.bg,
     Button=t.frame,ButtonHovered=t.hover,ButtonActive=t.active,
     Header=t.frame,HeaderHovered=t.hover,HeaderActive=t.active,
-    CheckMark=t.accent,SliderGrab=t.accent,SliderGrabActive=t.text,
+    CheckMark=t.accent,SliderGrab=t.accent,SliderGrabActive=t.accent,
     Separator=t.border,SeparatorHovered=t.accent,SeparatorActive=t.accent,TextSelectedBg=t.hover,
     ScrollbarBg=t.bg,ScrollbarGrab=t.border,ScrollbarGrabHovered=t.hover,ScrollbarGrabActive=t.accent,
     ResizeGrip=t.border,ResizeGripHovered=t.accent,ResizeGripActive=t.accent,PlotHistogram=t.accent,
@@ -141,15 +141,26 @@ local function icon_button(label,kind,width,height)
   local right,bottom=I.GetItemRectMax(ctx)
   local space=I.CalcTextSize(ctx,prefix)
   local textWidth=I.CalcTextSize(ctx,text)
-  local size=math.min(I.GetTextLineHeight(ctx)*.83,space-2,bottom-y-4)
+  local gap,stroke=4,1.4
+  local size=math.min(I.GetTextLineHeight(ctx)*.83,space-gap-stroke,bottom-y-4)
   if size>0 and right-x>=size+8 then
-    local left=math.max(x+4,x+(right-x-textWidth)/2+(space-size)/2)
+    local padding=10
+    if rawget(I,'GetStyleVar') and rawget(I,'StyleVar_FramePadding') then
+      padding=I.GetStyleVar(ctx,I.StyleVar_FramePadding)
+    end
+    local textStart=math.max(x+padding,x+(right-x-textWidth)/2)+space
+    local maxX=0
+    for _,path in ipairs(paths) do
+      for i=1,#path,2 do maxX=math.max(maxX,path[i]) end
+    end
+    -- Measure from the rightmost visible stroke, not the icon's box.
+    local left=textStart-gap-maxX*size-stroke/2
     local top=y+(bottom-y-size)/2
     local dl=I.GetWindowDrawList(ctx)
     local color=icon_color()
     for _,path in ipairs(paths) do
       for i=1,#path-3,2 do
-        I.DrawList_AddLine(dl,left+path[i]*size,top+path[i+1]*size,left+path[i+2]*size,top+path[i+3]*size,color,1.4)
+        I.DrawList_AddLine(dl,left+path[i]*size,top+path[i+1]*size,left+path[i+2]*size,top+path[i+3]*size,color,stroke)
       end
     end
   end
@@ -248,6 +259,19 @@ split_segment = load_int('split_segment',7,1,30)
 split_two_stems = load_setting('split_two_stems', 'vocals')
 split_import = load_setting('split_import', 'true') == 'true'
 local lastPoll, startTime = 0, 0
+local resumedRequest=false
+-- Reattach only to our own last unfinished request, not to a new worker.
+-- A reopened script cannot safely reuse the old project pointer/cursor.
+local pendingRequest=load_setting('pending_request','')
+if pendingRequest:match('^%w+$') then
+  local candidate=root..'/requests/'..pendingRequest
+  if exists(candidate..'/lang.txt') then
+    folder, state, message, active=candidate,'starting','',true
+    startTime=r.time_precise()
+    resumedRequest=true
+  end
+end
+if not resumedRequest then save_setting('pending_request','') end
 
 local function launch(action, inputs)
   if active then return end
@@ -257,6 +281,8 @@ local function launch(action, inputs)
   put(candidate .. '/lang.txt', lang)
   for k,v in pairs(inputs or {}) do put(candidate .. '/' .. k .. '.txt', v) end
   folder, state, message, active = candidate, 'starting', local_message('starting_bridge'), true
+  resumedRequest=false
+  save_setting('pending_request',id)
   audio, imported, job, fraction, seconds = nil, false, '', -1, ''
   midi, manifest, abc, midiTracks, exportDir = nil, nil, nil, '', nil
   stems, stemsDir = nil, nil
@@ -274,7 +300,7 @@ local function launch(action, inputs)
   local st = quote(folder..'/state.txt')
   local fallback = 'if ! /usr/bin/grep -Eq "^(state=(done|checked|failed|cancelled|error))$" ' .. st .. ' 2>/dev/null; then printf \'state=error\\nmessage=%s\\n\' ' .. quote(T('bridge_stopped')) .. ' > ' .. st .. '; fi'
   local launched = os.execute('(' .. command .. '; ' .. fallback .. ') > ' .. quote(folder..'/worker.log') .. ' 2>&1 < /dev/null &')
-  if not launched then active=false; state='error'; message=local_message('err_launch_worker') end
+  if not launched then active=false; state='error'; message=local_message('err_launch_worker'); save_setting('pending_request','') end
 end
 
 local function do_import_audio(project, pos)
@@ -560,7 +586,7 @@ local function poll()
   lastPoll=now
   local raw = get(folder .. '/state.txt')
   if not raw then
-    if now-startTime > 90 then active=false; state='error'; message=local_message('err_no_bridge_response') end
+    if now-startTime > 90 then active=false; state='error'; message=local_message('err_no_bridge_response'); save_setting('pending_request','') end
     return
   end
   local values={}
@@ -600,6 +626,7 @@ local function poll()
       message=message_text()..' | '..resultMessage
     elseif requestedAuto then message=local_message('err_export_project_changed') end
   elseif state=='error' or state=='failed' or state=='cancelled' or state=='checked' then active=false end
+  if not active then save_setting('pending_request','') end
 end
 
 -- One font for select labels AND the select text itself, so both render at
@@ -903,7 +930,7 @@ local function split_stems_controls()
       end
       launch('split_stems',inputs)
     end)
-    if not ok then message=tostring(err) end
+    if not ok then message=local_message('err_validation',{message=tostring(err)}) end
   end
 end
 
@@ -969,7 +996,7 @@ local function transcribe_controls()
       end
       return table.concat(lines,'\n')
     end)
-    if not ok then message=tostring(inputs)
+    if not ok then message=local_message('err_validation',{message=tostring(inputs)})
     else launch('transcribe',{sources=inputs,task=taskKeys[task],engine=engineKeys[engine],budget=budget,transcribe_mode=is_split and 'split' or 'files',
       bp_onset_threshold=tostring(bp_onset),bp_frame_threshold=tostring(bp_frame),bp_min_note_length_ms=tostring(bp_minlen),
       bp_min_freq=bp_minf,bp_max_freq=bp_maxf,bp_melodia_trick=tostring(bp_melodia),bp_include_pitch_bends=tostring(bp_pitchbends),
@@ -1172,21 +1199,35 @@ local function controls()
   save_setting('split_import', split_import)
   if disabled then I.EndDisabled(ctx) end
   I.Separator(ctx)
-  I.Text(ctx,T('status_line',{state=loc.state_label(lang,state)}))
-  I.SameLine(ctx)
-  if icon_button(T('copy_status'),'copy') then I.SetClipboardText(ctx, T('status_line',{state=loc.state_label(lang,state)})) end
+  local statusText=T('status_line',{state=loc.state_label(lang,state)})
   local msg=message_text()
+  local stageText=fraction>=0 and T('stage_percent',{percent=string.format('%.0f',fraction*100)}) or nil
+  I.Text(ctx,statusText)
+  I.SameLine(ctx)
+  if icon_button(T('copy_status'),'copy') then
+    local lines={statusText}
+    if stageText then lines[#lines+1]=stageText end
+    if job~='' then lines[#lines+1]=T('job_line',{job=job}) end
+    if folder then
+      local id=folder:match('/([^/]+)$')
+      if id then lines[#lines+1]=T('request_line',{id=id}) end
+    end
+    if msg~='' then lines[#lines+1]=msg end
+    I.SetClipboardText(ctx,table.concat(lines,'\n'))
+  end
   if msg~='' then
     I.TextWrapped(ctx,msg)
-    if icon_button(T('copy_error'),'copy') then I.SetClipboardText(ctx, msg) end
-  else
-    I.TextWrapped(ctx,msg)
+    local isError=state=='error' or state=='failed' or (type(message)=='table' and message.key:match('^err_'))
+    if icon_button(T(isError and 'copy_error' or 'copy_message'),'copy') then I.SetClipboardText(ctx,msg) end
   end
   if job~='' then I.TextWrapped(ctx,T('job_line',{job=job})) end
-  if fraction>=0 then I.ProgressBar(ctx,fraction,-1,0,T('stage_percent',{percent=string.format('%.0f',fraction*100)})) end
+  if stageText then I.ProgressBar(ctx,fraction,-1,0,stageText) end
+  if resumedRequest and (active or (state=='done' and not imported)) then
+    I.TextWrapped(ctx,T('resumed_request'))
+  end
   if active then
     if icon_button(T('cancel_job'),'stop') then put(folder..'/cancel','1'); message=local_message('cancellation_requested') end
-    I.TextWrapped(ctx,T('hint_keep_open'))
+    if not resumedRequest then I.TextWrapped(ctx,T('hint_keep_open')) end
   else
     if audio or midi or manifest or stems then
       if audio then I.TextWrapped(ctx, T('flac_ready',{seconds=seconds})) end
@@ -1219,6 +1260,28 @@ end
 
 local first=true
 local windowWidth, windowHeight = 820, 920
+-- The native close/collapse glyphs scale with the title font. Keep the
+-- larger font active for Begin/End, and restore the normal font for controls.
+local titlebarFont,titlebarBodyFont,titlebarFontTried
+local function push_titlebar_font()
+  if not titlebarFontTried then
+    titlebarFontTried=true
+    pcall(function()
+      local size=I.GetFontSize(ctx)
+      titlebarBodyFont=rawget(I,'GetFont') and I.GetFont(ctx) or nil
+      if not titlebarBodyFont then
+        titlebarBodyFont=I.CreateFont('sans-serif',size)
+        I.Attach(ctx,titlebarBodyFont)
+      end
+      local font=I.CreateFont('sans-serif',math.floor(size*1.35+0.5))
+      if font then I.Attach(ctx,font); titlebarFont=font end
+    end)
+  end
+  if titlebarFont and titlebarBodyFont then
+    return pcall(function() I.PushFont(ctx,titlebarFont) end)
+  end
+  return false
+end
 -- Collapse/expand fix. ReaImGui leak: while collapsed, REAPER resizes the
 -- native window to the titlebar and that shrunken size (e.g. 619x33) gets
 -- saved into the ImGui ini; expanding then restores the 33px height, so the
@@ -1257,9 +1320,12 @@ local function loop()
       if ok then styleVarsPushed = styleVarsPushed + 1 end
     end
     local colorsPushed=apply_theme()
+    local largerTitle=push_titlebar_font()
     local visible, open=I.Begin(ctx,'YuE2 REAPER MLX',true)
     if visible then
+      if largerTitle then I.PushFont(ctx,titlebarBodyFont) end
       local okDraw, errDraw=xpcall(controls,debug.traceback)
+      if largerTitle then I.PopFont(ctx) end
       if collapsedSeen then
         collapsedSeen=false
         restoreNext=true -- just expanded: force the remembered size back
@@ -1270,10 +1336,12 @@ local function loop()
         end
       end
       I.End(ctx)
+      if largerTitle then I.PopFont(ctx) end
       if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
       if colorsPushed > 0 then I.PopStyleColor(ctx,colorsPushed) end
       if not okDraw then error(errDraw) end
     else
+      if largerTitle then I.PopFont(ctx) end
       if styleVarsPushed > 0 then pcall(function() I.PopStyleVar(ctx, styleVarsPushed) end) end
       if colorsPushed > 0 then I.PopStyleColor(ctx,colorsPushed) end
       if open then collapsedSeen=true end

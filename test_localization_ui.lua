@@ -99,23 +99,36 @@ end
   }
   _G.reaper=r
 
-  local ui={select={},labels={},buttons={},combos={},sliders={},inputs={},checks={},width=820,tableStack={},colors={},colorStack={}}
+  local ui={select={},labels={},buttons={},combos={},sliders={},inputs={},checks={},width=820,tableStack={},colors={},colorStack={},fontStack={}}
+  local defaultFont={size=14}
+  local function currentFont() return ui.fontStack[#ui.fontStack] or defaultFont end
   local I={
     Cond_FirstUseEver=1,
     CreateContext=function(name) same(name,'YuE2 REAPER MLX','context name'); return {} end,
     SetNextWindowSize=function(_,w,h) ui.nextWindowSize={w,h} end,
     SetNextWindowPos=function(_,x,y) ui.nextWindowPos={x,y} end,
-    Begin=function(ctx,title,open) ui.windowTitle=title; return true,true end,
+    Begin=function(ctx,title,open)
+      ui.windowTitle=title; ui.titlebarFontSize=currentFont().size
+      return not ui.collapsed,true
+    end,
+    GetFont=function() return currentFont() end,
+    GetFontSize=function() return currentFont().size end,
+    CreateFont=function(_,size) return {size=size} end,
+    Attach=function() end,
+    PushFont=function(_,font) ui.fontStack[#ui.fontStack+1]=font end,
+    PopFont=function() truthy(#ui.fontStack>0,'font stack balanced'); table.remove(ui.fontStack) end,
     GetWindowSize=function() return ui.width,920 end,
     Dummy=function() end,
     End=function() end,
     Text=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
     TextWrapped=function(ctx,text) ui.labels[#ui.labels+1]=tostring(text) end,
+    SetClipboardText=function(_,text) ui.clipboard=text end,
     Separator=function() end,
     SameLine=function() end,
     BeginDisabled=function() end,
     EndDisabled=function() end,
     Button=function(ctx,label,w,h)
+      ui.bodyFontSize=currentFont().size
       local preview,id=label:match('^(.-)###select_(.+)$')
       if id then
         preview=preview:gsub('  ▾$','')
@@ -210,6 +223,7 @@ end
     EndTable=function() truthy(#ui.tableStack>0,'table stack balanced'); table.remove(ui.tableStack) end,
     SetNextItemWidth=function() end,
     Col_WindowBg=1,Col_Text=2,Col_Button=3,Col_ButtonHovered=4,Col_ButtonActive=5,
+    Col_SliderGrab=6,Col_SliderGrabActive=7,
     PushStyleColor=function(_,index,value)
       ui.colors[index]=value; ui.colorStack[#ui.colorStack+1]=index
     end,
@@ -257,6 +271,7 @@ end
     truthy(deferred~=nil,'loop was not rescheduled')
     same(#ui.tableStack,0,'no leaked tables')
     same(#ui.colorStack,0,'no leaked colors')
+    same(#ui.fontStack,0,'no leaked fonts')
   end
 
   -- First run: default English, no saved language.
@@ -265,6 +280,14 @@ end
   truthy(deferred~=nil,'loop deferred at startup')
   frame()
   same(ui.windowTitle,'YuE2 REAPER MLX','window title')
+  same(ui.titlebarFontSize,19,'native titlebar controls use larger font')
+  same(ui.bodyFontSize,14,'body buttons keep default font size')
+  ui.collapsed=true
+  frame()
+  same(ui.titlebarFontSize,19,'collapsed titlebar retains enlarged font')
+  ui.collapsed=false
+  frame()
+  same(ui.bodyFontSize,14,'expanded body retains normal font')
   truthy(hasLabel('Apple Silicon | M1 16 GB profile | localhost:8765'),'English subtitle')
   truthy(hasLabel('Status: idle'),'English idle status')
   truthy(hasLabel('Check / start Studio to begin.'),'English initial message')
@@ -288,9 +311,14 @@ end
   for _,label in ipairs({'Check / start Studio','Open Studio in browser','Open generated tracks folder','Generate','Recover / monitor job'}) do
     truthy(ui.drawLines[label] and #ui.drawLines[label]>0,'vector icon for '..label)
   end
+  local iconRight=0
+  for _,line in ipairs(ui.drawLines['Generate']) do iconRight=math.max(iconRight,line[1],line[3]) end
+  local textStart=math.max(120+10,120+(200-(5+#'Generate')*7)/2)+5*7
+  truthy(math.abs(textStart-(iconRight+.7)-4)<.001,'4px between visible icon stroke and text')
   for _,item in ipairs(ui.combos) do same(item.height,28,'uniform select height: '..item.label) end
   truthy(ui.alignedLabels>=#ui.combos,'labels aligned to shared frame padding')
   same(ui.colors[I.Col_WindowBg],0x0B121AFF,'midnight window background')
+  same(ui.colors[I.Col_SliderGrabActive],ui.colors[I.Col_SliderGrab],'active slider retains theme accent')
   same(ui.tables['##create_selectors'],4,'four columns at normal width')
   same(ui.tables['##create_content'],2,'prompt and lyrics side by side')
   same(combo('Workflow').preview,'Create','English workflow preview')
@@ -382,6 +410,12 @@ end
   truthy(ui.clickConsumed,'transcribe button clicked')
   truthy(hasLabel('Сначала выберите аудио'),'Russian local validation message')
   same(#capturedCommands,0,'invalid transcribe must not launch worker')
+  truthy(hasButton('Скопировать ошибку'),'validation offers copy error')
+  local validationMessage
+  for _,label in ipairs(ui.labels) do if label:find('Сначала выберите аудио',1,true) then validationMessage=label end end
+  ui.clickButton='Скопировать ошибку'
+  frame()
+  same(ui.clipboard,validationMessage,'copy exact validation error')
 
   -- Back to Create and Generate: API payload values stay English keys.
   ui.select={['Сценарий']='Создание'}
@@ -424,11 +458,44 @@ end
   truthy(hasLabel('Starting background bridge...'),'active English message')
   truthy(hasButton('Cancel job'),'English cancel button')
 
-  -- Reload with saved Russian: first frame is Russian without rewriting state.
+  writeFile(request..'/state.txt','state=running\nmessage=Processing fixture\nfraction=0.42\njob=test-job\n')
+  clock=clock+1
+  ui.clickButton='Copy status'
+  frame()
+  same(ui.clipboard,'Status: running\nStage 42%\nJob: test-job\nRequest: 0123456789abcdef0123456789abcdef\nProcessing fixture','copy complete English diagnostics')
+  truthy(hasButton('Copy message'),'normal progress offers copy message')
+  truthy(not hasButton('Copy error'),'normal progress is not an error')
+  ui.clickButton='Copy message'
+  frame()
+  same(ui.clipboard,'Processing fixture','copy exact normal message')
+
+  -- Reload with saved Russian while the worker is still active.
   extState.language='ru'; extState.setCount=nil; extState.persist=nil
   deferred=nil; mbCalls={}
   dofile('YuE2 REAPER.lua')
   same(#mbCalls,0,'reload should not show errors')
+  frame()
+  truthy(hasLabel('Статус: выполняется'),'reloaded request is monitored')
+  truthy(hasLabel(loc.t('ru','resumed_request')),'Russian restored-request hint')
+  truthy(hasButton('Отменить задание'),'reloaded request can be cancelled')
+  same(#capturedCommands,1,'reload does not launch another worker')
+  ui.clickButton='Скопировать статус'
+  frame()
+  same(ui.clipboard,'Статус: выполняется\nЭтап 42%\nЗадание: test-job\nЗапрос: 0123456789abcdef0123456789abcdef\nProcessing fixture','copy restored request in Russian')
+  -- Finish the previous request and verify idle preferences on a fresh launch.
+  writeFile(request..'/state.txt','state=error\nmessage=Worker error fixture\n')
+  clock=clock+1
+  frame()
+  same(extState.pending_request,'','terminal request cleared')
+  truthy(hasButton('Скопировать ошибку'),'worker error offers copy error')
+  ui.clickButton='Скопировать ошибку'
+  frame()
+  same(ui.clipboard,'Worker error fixture','copy exact worker error')
+  ui.clickButton='Скопировать статус'
+  frame()
+  same(ui.clipboard,'Статус: ошибка\nЗадание: test-job\nЗапрос: 0123456789abcdef0123456789abcdef\nWorker error fixture','copy error diagnostics without stale progress')
+  deferred=nil
+  dofile('YuE2 REAPER.lua')
   frame()
   truthy(hasLabel('Статус: ожидание'),'reloaded Russian idle status')
   truthy(hasLabel('Нажмите «Проверить / запустить Studio», чтобы начать.'),'reloaded Russian initial message')
