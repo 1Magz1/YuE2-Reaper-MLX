@@ -6,7 +6,7 @@ SRC="$PWD"
 ROOT="$HOME/Library/Application Support/YuE2 REAPER"
 STUDIO="$ROOT/Studio"
 REAPER_DIR="$HOME/Library/Application Support/REAPER"
-echo "YuE2 REAPER MLX | installation"
+echo "YuE2 REAPER MLX v1.00 | installation"
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "Requires native Apple Silicon macOS (not Rosetta)."; exit 1; }
 ver="$(sw_vers -productVersion)"
 major="${ver%%.*}"; rest="${ver#*.}"; minor="${rest%%.*}"

@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 ROOT="$HOME/Library/Application Support/YuE2 REAPER"
 TARGET="$HOME/Library/Application Support/REAPER/Scripts/YuE2 REAPER"
-echo "YuE2 REAPER MLX v0.3 | update"
+echo "YuE2 REAPER MLX v1.00 | update"
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "Requires native Apple Silicon macOS"; exit 1; }
 [[ -x "$ROOT/Studio/.venv/bin/python" ]] || { echo "v0.1 Studio is missing. Run Install.command instead."; exit 1; }
 command -v brew >/dev/null || { echo "Homebrew not found"; exit 1; }
