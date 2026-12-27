@@ -187,7 +187,9 @@ local quality, cot, low, budget = 1, 1, 1, 8
 local qualityKeys = {'fast', 'quality'}
 local cotKeys = {'full', 'melody', 'off'}
 local lowKeys = {'on', 'auto', 'off'}
-local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_split','wf_stems','wf_cover'}
+local workflowLabelKeys={'wf_create','wf_audio_midi','wf_multitrack','wf_split','wf_stems','wf_cover','wf_hum'}
+-- Presentation order is independent of the saved workflow IDs in ExtState.
+local workflowOrder={1,6,7,2,3,4,5}
 local outputLabelKeys={'out_midi','out_audio','out_both'}
 local qualityLabelKeys={'quality_fast','quality_quality'}
 local cotLabelKeys={'cot_full','cot_melody','cot_off'}
@@ -229,6 +231,10 @@ local coverModeKeys={'cover','continue'}
 local coverTaskKeys={'melody-full','melody-vocal','full'}
 local coverTaskLabelKeys={'task_melody_chords','task_vocal_melody','task_full'}
 local coverOutputKeys={'audio','both'}
+local humSource=load_int('hum_source',2,1,2)
+local humMelody=load_int('hum_melody',1,1,2)
+local humOutput=load_int('hum_output',1,1,2)
+local humMelodyKeys={'continue','hum_only'}
 local recovery = r.GetExtState('YuE2 REAPER MLX', 'last_job')
 
 -- Load persisted settings
@@ -1041,7 +1047,7 @@ local function bigTitle(text, size)
 end
 
 local function controls()
-  local function generation_workflow() return workflow==1 or workflow==6 end
+  local function generation_workflow() return workflow==1 or workflow==6 or workflow==7 end
   local function header_title()
     bigTitle('YuE2 STUDIO / MLX LOCAL  v0.3',22)
     I.TextWrapped(ctx,T('subtitle'))
@@ -1091,9 +1097,13 @@ local function controls()
   I.Separator(ctx)
   local disabled = active
   if disabled then I.BeginDisabled(ctx) end
-  local workflows=option_labels(workflowLabelKeys)
   local function choose_workflow()
-    local wf=combo(T('workflow'),workflows,workflow)
+    local workflows,selected={},1
+    for index,id in ipairs(workflowOrder) do
+      workflows[index]=T(workflowLabelKeys[id])
+      if id==workflow then selected=index end
+    end
+    local wf=workflowOrder[combo(T('workflow'),workflows,selected)] or workflow
     if wf~=workflow then
       workflow=wf; selectedFiles={}
       promptField:release()
@@ -1102,6 +1112,7 @@ local function controls()
   local function choose_output()
     if workflow==1 then output=combo(T('output_mode'),option_labels(outputLabelKeys),output) end
     if workflow==6 then coverOutput=combo(T('output_mode'),{T('out_audio'),T('out_both')},coverOutput) end
+    if workflow==7 then humOutput=combo(T('output_mode'),{T('out_audio'),T('out_both')},humOutput) end
   end
   local function choose_category()
     if not generation_workflow() then return end
@@ -1135,8 +1146,11 @@ local function controls()
     actionLabel,actionKind=T('transcribe_to_midi'),'midi'
   else
   local isCover=workflow==6
-  if isCover then
-    layout('cover_options',3,175,{
+  local isHum=workflow==7
+  local isReference=isCover or isHum
+  if isReference then
+    if isCover then
+      layout('cover_options',3,175,{
       function() coverSource=combo(T('split_source'),{T('split_source_item'),T('split_source_file')},coverSource) end,
       function() coverMode=combo(T('cover_melody'),{T('cover_whole'),T('cover_continue')},coverMode) end,
       function()
@@ -1144,8 +1158,14 @@ local function controls()
         local tasks=option_labels(coverTaskLabelKeys)
         coverTask=combo(T('transcription_task'),coverMode==2 and {tasks[1],tasks[2]} or tasks,coverTask)
       end,
-    })
-    if coverSource==1 then
+      })
+    else
+      layout('hum_options',2,250,{
+        function() humSource=combo(T('split_source'),{T('split_source_item'),T('split_source_file')},humSource) end,
+        function() humMelody=combo(T('cover_melody'),{T('hum_continue'),T('hum_whole')},humMelody) end,
+      })
+    end
+    if (isCover and coverSource or humSource)==1 then
       I.Text(ctx,T('selected_audio_items',{count=r.CountSelectedMediaItems(0)}))
       I.TextWrapped(ctx,T('hint_transcribe_items'))
     else
@@ -1157,8 +1177,13 @@ local function controls()
       if icon_button(T('clear_files'),'clear') then selectedFiles={} end
       for _,path in ipairs(selectedFiles) do I.TextWrapped(ctx,path) end
     end
-    I.TextWrapped(ctx,T(coverMode==2 and 'hint_cover_continue' or 'hint_cover_whole'))
-    if coverOutput==2 then I.TextWrapped(ctx,T('hint_midi_import')) end
+    if isCover then
+      I.TextWrapped(ctx,T(coverMode==2 and 'hint_cover_continue' or 'hint_cover_whole'))
+    else
+      I.TextWrapped(ctx,T('hint_hum_source'))
+      I.TextWrapped(ctx,T(humMelody==1 and 'hint_hum_continue' or 'hint_hum_whole'))
+    end
+    if (isCover and coverOutput or humOutput)==2 then I.TextWrapped(ctx,T('hint_midi_import')) end
   else
     if output==1 then I.TextWrapped(ctx,T('hint_midi_only')) end
     if output~=2 then I.TextWrapped(ctx,T('hint_midi_import')) end
@@ -1166,21 +1191,22 @@ local function controls()
   if icon_button(T('reset_preset'),'reset') then style=presets[genre].style; bpm=presets[genre].bpm end
   I.Separator(ctx)
   changed,title=labeled_input(T('title'),title)
-  if isCover then
-    -- Cover has its own editable text section and widget IDs. If the native
+  if isReference then
+    -- Each source-based generation mode has its own text section and widget IDs. If the native
     -- table is unavailable, keep both fields accessible in a vertical layout.
+    local prefix=isCover and 'cover' or 'hum'
     local fields={
       function()
         select_label(T('cover_style'))
-        changed,style=promptField:draw(style,185,'##cover_style')
+        changed,style=promptField:draw(style,185,'##'..prefix..'_style')
       end,
       function()
         select_label(T('cover_lyrics'))
-        changed,lyrics=I.InputTextMultiline(ctx,'##cover_lyrics',lyrics,-1,185)
+        changed,lyrics=I.InputTextMultiline(ctx,'##'..prefix..'_lyrics',lyrics,-1,185)
         changed,lyrics=sectionTags.draw(I,ctx,lyrics)
       end,
     }
-    if not layout('cover_content',2,315,fields) then
+    if not layout(prefix..'_content',2,315,fields) then
       for _,draw in ipairs(fields) do draw() end
     end
     changed,instrumental=I.Checkbox(ctx,T('instrumental_request'),instrumental)
@@ -1207,7 +1233,7 @@ local function controls()
   end
   I.Separator(ctx)
   local generationOptions={function() quality=combo(T('generation'),option_labels(qualityLabelKeys),quality) end}
-  if not isCover then
+  if not isReference then
     generationOptions[#generationOptions+1]=
     function()
       if output~=2 and cot==3 then cot=1 end
@@ -1226,24 +1252,30 @@ local function controls()
   I.Separator(ctx)
   I.TextWrapped(ctx,T('hint_recommended'))
   changed,auto=I.Checkbox(ctx,T('auto_import_cursor'),auto)
-  actionLabel,actionKind=T(isCover and 'create_cover' or 'generate'),'wave'
+  actionLabel,actionKind=T(isCover and 'create_cover' or isHum and 'create_hum' or 'generate'),'wave'
   startAction=function()
     if style:match('^%s*$') or lyrics:match('^%s*$') then message=local_message('err_empty_style_lyrics')
     else
       local s=presets[genre].name .. ', ' .. style:gsub('[\r\n\t]',' ')
-      if not isCover then s=s .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds' end
+      if not isReference then s=s .. ', ' .. bpm .. ' BPM, approximately ' .. duration .. ' seconds' end
       if instrumental then s=s .. ', instrumental, no vocals' end
       local inputs={style=s,lyrics=lyrics,title=title,preset=qualityKeys[quality],seed=seed,budget=budget,low=lowKeys[low]}
-      if isCover then
+      if isReference then
         local ok,sources=pcall(function()
-          if coverSource==1 then return selected_sources(true) end
+          if (isCover and coverSource or humSource)==1 then return selected_sources(true) end
           if #selectedFiles~=1 then error(T('err_choose_one_file')) end
           local path=selectedFiles[1]
           return source_line(path:match('([^/]+)$') or path,path,0,0,0)
         end)
         if not ok then message=local_message('err_validation',{message=tostring(sources)}); return end
-        inputs.sources,inputs.cover_task,inputs.cover_mode,inputs.output=sources,coverTaskKeys[coverTask],coverModeKeys[coverMode],coverOutputKeys[coverOutput]
-        launch('cover',inputs)
+        inputs.sources=sources
+        if isCover then
+          inputs.cover_task,inputs.cover_mode,inputs.output=coverTaskKeys[coverTask],coverModeKeys[coverMode],coverOutputKeys[coverOutput]
+          launch('cover',inputs)
+        else
+          inputs.hum_melody,inputs.output=humMelodyKeys[humMelody],coverOutputKeys[humOutput]
+          launch('hum',inputs)
+        end
       else
         inputs.output,inputs.cot=outputKeys[output],cotKeys[cot]
         launch('generate',inputs)
@@ -1286,6 +1318,9 @@ local function controls()
   save_setting('cover_mode',coverMode)
   save_setting('cover_task',coverTask)
   save_setting('cover_output',coverOutput)
+  save_setting('hum_source',humSource)
+  save_setting('hum_melody',humMelody)
+  save_setting('hum_output',humOutput)
   if disabled then I.EndDisabled(ctx) end
   -- One primary action, outside the disabled settings block, for every workflow.
   if active then
@@ -1357,7 +1392,7 @@ local function controls()
       I.TextWrapped(ctx,T('recover_job_id'))
       layout('recover_row',2,295,{
         function() full_width(); changed,recovery=I.InputText(ctx,'##recovery',recovery) end,
-        function() if icon_button(T('recover_monitor_job'),'reset',-1) then launch('recover',{job=recovery,output=workflow==6 and coverOutputKeys[coverOutput] or outputKeys[output]}) end end,
+        function() if icon_button(T('recover_monitor_job'),'reset',-1) then launch('recover',{job=recovery,output=workflow==6 and coverOutputKeys[coverOutput] or workflow==7 and coverOutputKeys[humOutput] or outputKeys[output]}) end end,
       },{1.65,1})
     end
   end

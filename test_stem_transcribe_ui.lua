@@ -111,6 +111,7 @@ local function run()
   local comboChoices,comboOptions={},{}
   local engineOptions={}
   local workflowOptions={}
+  local workflowOrder={}
   local closeWindow=false
   local comboValues={}
   local sliderChoices,sliderRanges={},{}
@@ -139,6 +140,7 @@ local function run()
     Selectable=function(_,label)
       if activeCombo=='##Workflow' then
         workflowOptions[label]=true
+        workflowOrder[#workflowOrder+1]=label
         if label==workflowChoice then workflowChoice=nil; return true end
       end
       if activeCombo=='##Transcription engine' then
@@ -197,12 +199,13 @@ local function run()
   dofile('YuE2 REAPER.lua')
   frame('Choose audio file')
   same(workflowOptions['Selected Item(s) to MIDI'],nil,'removed workflow absent')
-  for _,name in ipairs({'Create','Audio to MIDI','Multitrack MIDI (files)','Split mix to MIDI','Split mix to stems','Cover'}) do
+  for _,name in ipairs({'Create','Audio to MIDI','Multitrack MIDI (files)','Split mix to MIDI','Split mix to stems','Cover','Hum'}) do
     same(workflowOptions[name],true,'workflow retained: '..name)
   end
   local workflowCount=0
   for _ in pairs(workflowOptions) do workflowCount=workflowCount+1 end
-  same(workflowCount,6,'exactly six workflows')
+  same(workflowCount,7,'exactly seven workflows')
+  same(table.concat(workflowOrder,'|'),'Create|Cover|Hum|Audio to MIDI|Multitrack MIDI (files)|Split mix to MIDI|Split mix to stems','workflow display order')
   frame('Split mix to stems')
   same(#commands,1,'separation started')
   local request=root..'/requests/1'

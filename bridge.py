@@ -152,14 +152,11 @@ def upload_audio(path, folder):
         raise RuntimeError(localization.t("cover_upload_response"))
     return upload_id
 
-def cover_params(folder, params):
+def source_generation_params(folder, params, options, invalid_key):
     import transcription
-    task, mode = read_input(folder, "cover_task"), read_input(folder, "cover_mode")
-    if task not in ("melody-full", "melody-vocal", "full") or mode not in ("cover", "continue") or (mode == "continue" and task == "full"):
-        raise ValueError(localization.t("cover_options_invalid"))
     sources = transcription.sources_from_file(folder / "sources.txt")
     if len(sources) != 1:
-        raise ValueError(localization.t("cover_options_invalid"))
+        raise ValueError(localization.t(invalid_key))
     source = sources[0]
     path = source.path
     check_cancel(folder)
@@ -171,10 +168,23 @@ def cover_params(folder, params):
     upload_id = upload_audio(path, folder)
     check_cancel(folder)
     params.pop("cot", None)
-    params.update(upload_id=upload_id, task=task, mode=mode)
+    params.update(upload_id=upload_id, **options)
     if not params.get("title"):
         params["title"] = source.path.stem[:200]
     return params
+
+def cover_params(folder, params):
+    task, mode = read_input(folder, "cover_task"), read_input(folder, "cover_mode")
+    if task not in ("melody-full", "melody-vocal", "full") or mode not in ("cover", "continue") or (mode == "continue" and task == "full"):
+        raise ValueError(localization.t("cover_options_invalid"))
+    return source_generation_params(folder, params, {"task": task, "mode": mode}, "cover_options_invalid")
+
+def hum_params(folder, params):
+    melody = read_input(folder, "hum_melody")
+    # Score-based Hum does not require an optional prosody adapter.
+    if melody not in ("continue", "hum_only"):
+        raise ValueError(localization.t("hum_options_invalid"))
+    return source_generation_params(folder, params, {"melody": melody}, "hum_options_invalid")
 
 def download(job_id, folder):
     if not re.fullmatch(r"[0-9a-f]{32}", job_id):
@@ -254,7 +264,8 @@ def run(folder, action):
             write_state(folder, "cancelled", localization.t(
                 "transcription_cancelled" if action == "transcribe" else "split_cancelled"))
         return
-    if action == "cover" and (folder / "cancel").exists():
+    source_generation = action in ("cover", "hum")
+    if source_generation and (folder / "cancel").exists():
         write_state(folder, "cancelled", localization.t("cancelled_before_submit"))
         return
     status = ensure_server(folder)
@@ -266,12 +277,12 @@ def run(folder, action):
                     version=status.get("version", "?"), fake=status.get("fake", False))
         return
     mode=output_mode(folder)
-    if action == "cover":
+    if source_generation:
         if mode not in ("audio", "both"):
             raise RuntimeError(localization.t("invalid_output_mode"))
-        availability = status.get("cover") or {}
+        availability = status.get(action) or {}
         if not availability.get("available"):
-            raise RuntimeError(localization.t("cover_unavailable", reason="; ".join(availability.get("reasons") or [])))
+            raise RuntimeError(localization.t(f"{action}_unavailable", reason="; ".join(availability.get("reasons") or [])))
     if mode != "audio":
         midi_export.converter()  # Fail before starting a costly job if missing.
     if action == "recover":
@@ -307,14 +318,14 @@ def run(folder, action):
         if (folder / "cancel").exists():
             write_state(folder, "cancelled", localization.t("cancelled_before_submit"))
             return
-        if action == "cover":
+        if source_generation:
             try:
-                params = cover_params(folder, params)
+                params = (cover_params if action == "cover" else hum_params)(folder, params)
             except Cancelled:
                 write_state(folder, "cancelled", localization.t("cancelled_before_submit"))
                 return
         write_state(folder, "submitting", localization.t("submitting"))
-        job = request("/api/jobs", "POST", {"kind": "cover" if action == "cover" else "create", "preset": preset, "params": params})["job"]
+        job = request("/api/jobs", "POST", {"kind": action if source_generation else "create", "preset": preset, "params": params})["job"]
     job_id = job["id"]
     if not re.fullmatch(r"[0-9a-f]{32}", job_id):
         raise RuntimeError(localization.t("unsupported_job_id"))
@@ -484,7 +495,7 @@ def main():
     folder, action = Path(sys.argv[1]), sys.argv[2]
     localization.use_folder(folder)
     try:
-        if action not in ("check", "generate", "cover", "recover", "transcribe", "split_stems"):
+        if action not in ("check", "generate", "cover", "hum", "recover", "transcribe", "split_stems"):
             raise RuntimeError(localization.t("unsupported_operation"))
         ROOT.mkdir(parents=True, exist_ok=True)
         with (ROOT / "bridge.lock").open("a") as lock:

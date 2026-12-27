@@ -658,6 +658,44 @@ end
   frame()
   same(readFile(root..'/requests/coveritem/sources.txt'),'Selected phrase\t'..coverFile..'\t1.500000000\t3.000000000\t5.000000000','item crop manifest')
   same(readFile(root..'/requests/coveritem/output.txt'),'both','Cover audio and MIDI output')
+
+  writeFile(root..'/requests/coveritem/state.txt','state=cancelled\n')
+  clock=clock+1; frame()
+  ui.select={['Сценарий']=loc.t('ru','wf_hum')}
+  frame()
+  same(combo('Режим вывода').preview,loc.t('ru','out_audio'),'Hum output independent from Cover')
+  same(combo(loc.t('ru','split_source')).preview,loc.t('ru','split_source_file'),'Hum source independent from Cover')
+  same(combo(loc.t('ru','cover_melody')).preview,loc.t('ru','hum_continue'),'Hum continuation default')
+  truthy(combo(taskName)==nil,'Hum uses its own melody modes instead of Cover task')
+  same(ui.tables['##hum_content'],2,'Hum has separate style and lyrics columns')
+  truthy(coverField('##hum_style') and coverField('##hum_lyrics'),'Hum text fields visible')
+  truthy(hasButton('[Solo]'),'Hum includes Solo tag button')
+  ui.clickButton=loc.t('ru','create_hum'); frame()
+  same(#capturedCommands,3,'Hum rejects missing source')
+  ui.clickButton=loc.t('ru','choose_audio_file'); frame()
+  ui.editMultiline={['##hum_style']='original ambient arrangement',['##hum_lyrics']='[Intro]\n[Verse]'}
+  frame()
+  nextGuid='humfile'
+  ui.clickButton=loc.t('ru','create_hum'); frame()
+  same(#capturedCommands,4,'Hum launches native worker')
+  local humRequest=root..'/requests/humfile'
+  truthy(capturedCommands[4]:find("'hum'",1,true),'Hum worker action')
+  same(readFile(humRequest..'/hum_melody.txt'),'continue','Hum continuation API key')
+  same(readFile(humRequest..'/sources.txt'),'cover demo.wav\t'..coverFile..'\t0.000000000\t0.000000000\t0.000000000','Hum file manifest')
+  same(readFile(humRequest..'/output.txt'),'audio','Hum audio output')
+  truthy(readFile(humRequest..'/style.txt'):find('original ambient arrangement',1,true),'Hum style sent')
+  same(readFile(humRequest..'/lyrics.txt'),'[Intro]\n[Verse]','Hum lyrics sent')
+  writeFile(humRequest..'/state.txt','state=cancelled\n'); clock=clock+1; frame()
+  ui.select={[loc.t('ru','split_source')]=loc.t('ru','split_source_item'),[loc.t('ru','cover_melody')]=loc.t('ru','hum_whole'),['Режим вывода']=loc.t('ru','out_both')}
+  frame()
+  nextGuid='humitem'
+  ui.clickButton=loc.t('ru','create_hum'); frame()
+  same(readFile(root..'/requests/humitem/sources.txt'),'Selected phrase\t'..coverFile..'\t1.500000000\t3.000000000\t5.000000000','Hum selected item crop')
+  same(readFile(root..'/requests/humitem/hum_melody.txt'),'hum_only','Hum whole-melody API key')
+  same(readFile(root..'/requests/humitem/output.txt'),'both','Hum audio and MIDI output')
+  same(extState.hum_melody,'2','Hum mode persisted')
+  same(extState.cover_task,'2','Cover task unchanged')
+  same(extState.cover_mode,'2','Cover mode unchanged')
 end
 
 local ok,err=xpcall(runTests,debug.traceback)

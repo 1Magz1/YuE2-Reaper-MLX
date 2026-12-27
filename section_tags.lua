@@ -1,7 +1,7 @@
 -- Section tag buttons under the Style prompt; append tags to Lyrics one per line.
 local M={}
 
-M.tags={'[Intro]','[Verse]','[Pre-Chorus]','[Chorus]','[Bridge]','[Interlude]','[Outro]'}
+M.tags={'[Intro]','[Verse]','[Pre-Chorus]','[Chorus]','[Bridge]','[Interlude]','[Solo]','[Outro]'}
 
 function M.append(text,tag)
   if text=='' then return tag end

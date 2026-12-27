@@ -1,8 +1,9 @@
 -- Section tags append to Lyrics top-to-bottom and render rounded buttons.
 local tags=dofile('section_tags.lua')
-local function same(a,b,msg) assert(a==b,(msg or '')..': '..tostring(a)..' != '..tostring(b)) end
+local checks=0
+local function same(a,b,msg) checks=checks+1; assert(a==b,(msg or '')..': '..tostring(a)..' != '..tostring(b)) end
 
-local expected={'[Intro]','[Verse]','[Pre-Chorus]','[Chorus]','[Bridge]','[Interlude]','[Outro]'}
+local expected={'[Intro]','[Verse]','[Pre-Chorus]','[Chorus]','[Bridge]','[Interlude]','[Solo]','[Outro]'}
 same(#tags.tags,#expected,'tag count')
 for i,tag in ipairs(expected) do same(tags.tags[i],tag,'tag '..i) end
 
@@ -48,4 +49,11 @@ tags.draw({
 },{},'')
 same(narrowButtons,#expected,'all tags rendered in a narrow column')
 same(narrowSameLines,0,'tags wrap in a narrow column')
-print('Section tags: 31 checks PASS')
+local soloClicked,soloText=tags.draw({
+  StyleVar_FrameRounding='StyleVar_FrameRounding',
+  PushStyleVar=function() end,PopStyleVar=function() end,SameLine=function() end,
+  Button=function(_,label) return label=='[Solo]' end,
+},{},'[Interlude]')
+same(soloClicked,true,'Solo clicked')
+same(soloText,'[Interlude]\n[Solo]','Solo appended on a new line')
+print('Section tags: '..checks..' checks PASS')
